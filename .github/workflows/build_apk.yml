@@ -45,8 +45,10 @@ jobs:
         run: |
           export PATH="/home/runner/.buildozer/android/platform/android-sdk/build-tools/33.0.2:$JAVA_HOME/bin:$PATH"
           buildozer -v android debug > build.log 2>&1 || {
-            echo "================ CAUSE BEFORE ENVIRONMENT ================"
-            awk '/# ENVIRONMENT:/{exit} {print}' build.log | tail -n 50
+            echo "================ LINES BEFORE COMPILE PLATFORM ================"
+            awk '/# Compile platform/{exit} {print}' build.log | tail -n 55
+            echo "================ KEY ERRORS ================"
+            grep -E "(\[ERROR\]|Exception|Traceback|error:|No such file)" build.log | grep -v "# ENVIRONMENT:" | tail -n 25 || true
             exit 1
           }
 
