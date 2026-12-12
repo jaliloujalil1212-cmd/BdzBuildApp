@@ -11,6 +11,7 @@ jobs:
     env:
       ANDROID_HOME: /home/runner/.buildozer/android/platform/android-sdk
       ANDROID_SDK_ROOT: /home/runner/.buildozer/android/platform/android-sdk
+      JAVA_HOME: /usr/lib/jvm/temurin-17-jdk-amd64
     steps:
       - uses: actions/checkout@v4
 
@@ -25,7 +26,7 @@ jobs:
           sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
           pip install --upgrade pip buildozer cython==0.29.36
 
-      - name: Install Android SDK Platform and Build-Tools 33.0.2
+      - name: Prepare Android SDK 33.0.2
         run: |
           set -e
           SDK_DIR="/home/runner/.buildozer/android/platform/android-sdk"
@@ -39,10 +40,18 @@ jobs:
           ln -sf "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "$SDK_DIR/tools/bin/sdkmanager"
           (yes || true) | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses
           "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
-          ls -la "$SDK_DIR/build-tools/33.0.2/aidl"
 
       - name: Build APK
-        run: buildozer -v android debug
+        run: |
+          export PATH="/home/runner/.buildozer/android/platform/android-sdk/build-tools/33.0.2:$JAVA_HOME/bin:$PATH"
+          set -o pipefail
+          buildozer -v android debug 2>&1 | tee build.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "=== TAIL BEFORE ENVIRONMENT ==="
+            awk '/# ENVIRONMENT:/{exit} {print}' build.log | tail -n 45
+            exit $EXIT_CODE
+          fi
 
       - name: Upload BdzBuildApp APK
         uses: actions/upload-artifact@v4
