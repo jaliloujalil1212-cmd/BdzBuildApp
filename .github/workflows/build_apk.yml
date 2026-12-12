@@ -12,6 +12,7 @@ jobs:
       ANDROID_HOME: /home/runner/.buildozer/android/platform/android-sdk
       ANDROID_SDK_ROOT: /home/runner/.buildozer/android/platform/android-sdk
       JAVA_HOME: /usr/lib/jvm/temurin-17-jdk-amd64
+      ACLOCAL_PATH: /usr/share/aclocal
     steps:
       - uses: actions/checkout@v4
 
@@ -23,7 +24,7 @@ jobs:
       - name: Install Buildozer & System Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+          sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
           pip install --upgrade pip buildozer cython==0.29.36
 
       - name: Prepare Android SDK 33.0.2
@@ -44,11 +45,10 @@ jobs:
       - name: Build APK
         run: |
           export PATH="/home/runner/.buildozer/android/platform/android-sdk/build-tools/33.0.2:$JAVA_HOME/bin:$PATH"
+          export ACLOCAL_PATH="/usr/share/aclocal"
           buildozer -v android debug > build.log 2>&1 || {
-            echo "================ LINES BEFORE COMPILE PLATFORM ================"
-            awk '/# Compile platform/{exit} {print}' build.log | tail -n 55
-            echo "================ KEY ERRORS ================"
-            grep -E "(\[ERROR\]|Exception|Traceback|error:|No such file)" build.log | grep -v "# ENVIRONMENT:" | tail -n 25 || true
+            echo "================ CAUSE BEFORE ENVIRONMENT ================"
+            awk '/# ENVIRONMENT:/{exit} {print}' build.log | tail -n 50
             exit 1
           }
 
