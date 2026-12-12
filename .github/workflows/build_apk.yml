@@ -25,18 +25,24 @@ jobs:
           sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
           pip install --upgrade pip buildozer cython==0.29.36
 
-      - name: Build APK
+      - name: Install Android SDK Platform and Build-Tools 33.0.2
         run: |
-          set -o pipefail
-          buildozer -v android debug 2>&1 | tee build.log
-          EXIT_CODE=${PIPESTATUS[0]}
-          if [ $EXIT_CODE -ne 0 ]; then
-            echo "================ REAL ERROR LINES ================"
-            grep -nE "(\[ERROR\]|error:|Error:|Traceback|No such file|not found|permission denied|Failed)" build.log | tail -n 35 || true
-            echo "================ LAST 60 LINES BEFORE ENV ================"
-            grep -n -m 1 "# ENVIRONMENT:" build.log | cut -d: -f1 | xargs -I{} head -n {} build.log | tail -n 60 || tail -n 60 build.log
-            exit $EXIT_CODE
+          set -e
+          SDK_DIR="/home/runner/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_DIR/cmdline-tools"
+          if [ ! -d "$SDK_DIR/cmdline-tools/latest" ]; then
+            curl -fSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
+            unzip -q /tmp/cmdtools.zip -d "$SDK_DIR/cmdline-tools"
+            mv "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
           fi
+          mkdir -p "$SDK_DIR/tools/bin"
+          ln -sf "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "$SDK_DIR/tools/bin/sdkmanager"
+          (yes || true) | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+          ls -la "$SDK_DIR/build-tools/33.0.2/aidl"
+
+      - name: Build APK
+        run: buildozer -v android debug
 
       - name: Upload BdzBuildApp APK
         uses: actions/upload-artifact@v4
