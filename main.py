@@ -13,7 +13,6 @@ from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.graphics import Color, RoundedRectangle, Line
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.label import Label
 from kivy.uix.button import Button
@@ -21,7 +20,6 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.progressbar import ProgressBar
 from kivy.uix.popup import Popup
 
-# دعم تشكيل الحروف العربية في Kivy إن توفرت المكتبات
 try:
     import arabic_reshaper
     from bidi.algorithm import get_display
@@ -35,7 +33,6 @@ except Exception:
         return str(text)
 
 Window.clearcolor = (0.04, 0.05, 0.09, 1)
-
 SESSION_FILE = "user_session.json"
 
 
@@ -94,7 +91,7 @@ class BdzBuildApp(App):
 
         root = BoxLayout(orientation="vertical", padding=12, spacing=10)
 
-        # 1. الشريط العلوي: شعار bdz + زر الإعدادات
+        # 1. الشريط العلوي
         top_bar = NeonCard(
             orientation="horizontal",
             size_hint_y=None,
@@ -123,7 +120,7 @@ class BdzBuildApp(App):
         top_bar.add_widget(settings_btn)
         root.add_widget(top_bar)
 
-        # 2. شريط الحسابين (Google AI Studio + GitHub)
+        # 2. شريط الحسابين
         accounts_bar = BoxLayout(orientation="horizontal", size_hint_y=None, height=48, spacing=10)
 
         self.google_btn = NeonButton(
@@ -142,7 +139,7 @@ class BdzBuildApp(App):
         accounts_bar.add_widget(self.github_btn)
         root.add_widget(accounts_bar)
 
-        # 3. منطقة العرض الوسطى (التخمين + حالة البناء + شريط الامتلاء + زر البناء/النقل)
+        # 3. منطقة العرض الوسطى
         center_card = NeonCard(
             orientation="vertical",
             padding=12,
@@ -151,7 +148,7 @@ class BdzBuildApp(App):
         )
 
         self.status_lbl = Label(
-            text=ar("أهلاً بك في مصنع تطبيقات bdz — اكتب فكرة تطبيقك في الأسفل"),
+            text=ar("مصنع تطبيقات bdz — جاهز لتحليل وبناء فكرتك"),
             size_hint_y=None,
             height=34,
             color=(0.0, 1.0, 0.75, 1),
@@ -164,7 +161,7 @@ class BdzBuildApp(App):
 
         scroll = ScrollView()
         self.output_lbl = Label(
-            text=ar("• اربط حساب Google AI Studio وحساب GitHub الخاصين بك أولاً.\n• اكتب وصف التطبيق في الأسفل واضغط إرسال لبدء التخمين."),
+            text=ar("• اربط حساب Google AI Studio وحساب GitHub.\n• صف التطبيق الذي تريد بناءه في الأسفل واضغط إرسال.\n• سيقوم النظام بتحليل الفكرة وشرح تفاصيل البناء قبل التنفيذ."),
             size_hint_y=None,
             halign="right",
             valign="top",
@@ -178,7 +175,7 @@ class BdzBuildApp(App):
         scroll.add_widget(self.output_lbl)
         center_card.add_widget(scroll)
 
-        # أزرار الإجراءات (بناء التطبيق / نقل للتنزيلات)
+        # أزرار الإجراءات
         action_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=48, spacing=10)
 
         self.build_btn = NeonButton(
@@ -203,7 +200,7 @@ class BdzBuildApp(App):
 
         root.add_widget(center_card)
 
-        # 4. شريط الإدخال السفلي منحني الحواف + زر الإرسال
+        # 4. شريط الإدخال السفلي منحني الحواف
         bottom_card = NeonCard(
             orientation="horizontal",
             size_hint_y=None,
@@ -216,7 +213,7 @@ class BdzBuildApp(App):
         )
 
         self.prompt_input = TextInput(
-            hint_text=ar("اكتب فكرة تطبيقك أو البرومبت بالتفصيل هنا..."),
+            hint_text=ar("صف فكرة التطبيق ومميزاته بالتفصيل هنا..."),
             multiline=True,
             background_normal="",
             background_active="",
@@ -391,12 +388,23 @@ class BdzBuildApp(App):
     def set_output(self, msg):
         Clock.schedule_once(lambda *_: setattr(self.output_lbl, "text", ar(msg)))
 
-    # ---------------- الاتصال بـ Gemini API ----------------
+    # ---------------- الاتصال بـ Gemini API (مقيد بالبناء + شرح تفصيلي + كفايات الفئة) ----------------
     def call_gemini(self, prompt_text, json_mode=False):
         api_key = self.session.get("gemini_key", "")
         model = self.session.get("model", "gemini-2.5-flash")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+
+        system_instruction = (
+            "أنت محرك بناء تطبيقات أندرويد حصري داخل نظام Bdz Build App.\n"
+            "التزم بالقواعد الصارمة التالية:\n"
+            "1. التخصص المطلق: أجب حصراً حول بناء التطبيقات وتصميمها وهندستها البرمجية. إذا كان طلب المستخدم لا يتعلق ببناء تطبيق (مثل دردشة عامة، أسئلة ثقافية، أو مواضيع خارج البرمجة)، ارفض فوراً بعبارة واحدة فقط: 'هذا النظام مخصص حصراً لبناء التطبيقات، يرجى وصف فكرة تطبيق للبدء.'\n"
+            "2. الدقة والتفصيل التقني: عند تحليل فكرة تطبيق، اشرح بالتفصيل الدقيق كل ما سيتم بناؤه: الفئة، الشاشات، عناصر الواجهة الخارجية، المنطق البرمجي الداخلي، وآلية تخزين البيانات.\n"
+            "3. الكفايات والمكتبات حسب الفئة: حدد فئة التطبيق بدقة، ولا تستخدم إلا المكتبات الأساسية والضرورية التي تخدم هذه الفئة فقط (تجنب أي مكتبات ثقيلة أو غير ضرورية تسبب أخطاء بناء في Buildozer).\n"
+            "4. المباشرة: ادخل في صلب التفاصيل الهندسية للتطبيق مباشرة دون تحيات أو مقدمات."
+        )
+
         payload = {
+            "systemInstruction": {"parts": [{"text": system_instruction}]},
             "contents": [{"parts": [{"text": prompt_text}]}],
         }
         if json_mode:
@@ -406,7 +414,7 @@ class BdzBuildApp(App):
         data = res.json()
         return data["candidates"][0]["content"]["parts"][0]["text"]
 
-    # ---------------- المرحلة 1: التخمين قبل البناء ----------------
+    # ---------------- المرحلة 1: التخمين والشرح التفصيلي لما سيبنى ----------------
     def on_send_idea(self, *_):
         idea = self.prompt_input.text.strip()
         if not idea:
@@ -419,28 +427,35 @@ class BdzBuildApp(App):
         self.current_prompt = idea
         self.build_btn.disabled = True
         self.download_btn.disabled = True
-        self.set_status("جارٍ التخمين وتحليل الفكرة...", 15)
-        self.set_output("جارٍ التخمين بواسطة AI Studio...\nيتم الآن تصميم الشكل الخارجي والبنية الداخلية للتطبيق.")
+        self.set_status("جارٍ التخمين وتحليل فئة التطبيق...", 15)
+        self.set_output("جارٍ الفحص الهندسي للفكرة وتحديد الكفايات اللازمة...")
 
         def think_worker():
             try:
                 sys_prompt = (
-                    "أنت مهندس برمجيات خبير في بناء تطبيقات أندرويد بلغة Python و Kivy.\n"
-                    "المستخدم يريد بناء التطبيق التالي:\n"
-                    f"{idea}\n\n"
-                    "قدّم له شرحاً واضحاً ومختصراً باللغة العربية مقسماً إلى:\n"
-                    "1) فكرة التطبيق ووظائفه الأساسية.\n"
-                    "2) كيف يبدو خارجياً (الواجهة، الألوان، الأزرار، الشاشات).\n"
-                    "3) كيف يعمل داخلياً (المكتبات، تدفق البيانات، آلية العمل).\n"
-                    "وفي النهاية أخبره أنه جاهز للضغط على زر بناء التطبيق."
+                    f"طلب المستخدم:\n{idea}\n\n"
+                    "إذا لم يكن الطلب فكرة تطبيق، نفذ قاعدة الرفض الصارمة.\n"
+                    "أما إذا كان فكرة تطبيق، فاشرح بالتفصيل الدقيق باللغة العربية ما سيتم بناؤه وفق الأقسام التالية:\n"
+                    "1. فئة التطبيق ونطاقه الوظيفي.\n"
+                    "2. التصميم الخارجي بالتفصيل (كل شاشة، الأزرار، القوائم، الألوان، وتجربة المستخدم).\n"
+                    "3. البنية الداخلية بالتفصيل (كيف تعمل الدوال، كيف تُعالج البيانات وتُحفظ محلياً أو سحابياً).\n"
+                    "4. الكفايات والمكتبات المعتمدة فقط (اذكر المكتبات الضرورية حصراً لهذه الفئة وسبب اختيار كل مكتبة).\n"
+                    "واختم بعبارة: 'المخطط جاهز — اضغط زر بناء التطبيق APK للبدء.'"
                 )
                 plan = self.call_gemini(sys_prompt, json_mode=False)
                 self.current_plan = plan
-                self.set_status("اكتمل التخمين — اضغط (بناء التطبيق APK) للبدء", 25)
+
+                # التحقق مما إذا تم رفض الطلب لأنه خارج بناء التطبيقات
+                if "مخصص حصراً لبناء التطبيقات" in plan:
+                    self.set_status("طلب خارج نطاق بناء التطبيقات", 0)
+                    self.set_output(plan)
+                    return
+
+                self.set_status("اكتمل التخمين التفصيلي — اضغط (بناء التطبيق APK)", 25)
                 self.set_output(plan)
                 Clock.schedule_once(lambda *_: setattr(self.build_btn, "disabled", False))
             except Exception as e:
-                self.set_status("حدث خطأ أثناء التخمين", 0)
+                self.set_status("حدث خطأ أثناء التحليل", 0)
                 self.set_output(f"تفاصيل الخطأ:\n{e}")
 
         threading.Thread(target=think_worker, daemon=True).start()
@@ -457,12 +472,14 @@ class BdzBuildApp(App):
 
         def pipeline_worker():
             try:
-                self.set_status("جارٍ كتابة الكود البرمجي الكامل للتطبيق...", 35)
+                self.set_status("جارٍ توليد الكود البرمجي المتكامل حسب كفايات الفئة...", 35)
                 code_prompt = (
-                    "أنشئ مشروع تطبيق أندرويد كامل بلغة Python + Kivy قابل للبناء عبر Buildozer على GitHub Actions.\n"
+                    "ابنِ مشروع أندرويد كامل بلغة Python + Kivy مطابق تماماً للمخطط التفصيلي المعتمد، "
+                    "مع الالتزام الصارم باستخدام المكتبات الضرورية لفئة التطبيق فقط في requirements.\n"
                     f"وصف التطبيق:\n{self.current_prompt}\n\n"
-                    f"المخطط المعتمد:\n{self.current_plan}\n\n"
-                    "أعد النتيجة بصيغة JSON فقط تحتوي على الحقول التالية:\n"
+                    f"المخطط التفصيلي المعتمد:\n{self.current_plan}\n\n"
+                    "تأكد أن الكود خالٍ من الأخطاء البرمجية ومكتمل الوظائف دون دوال فارغة.\n"
+                    "أعد النتيجة بصيغة JSON فقط تحتوي على:\n"
                     '{"repo_name": "english-kebab-case-name", "main_py": "كود main.py الكامل", "buildozer_spec": "محتوى buildozer.spec الكامل"}'
                 )
                 raw_json = self.call_gemini(code_prompt, json_mode=True)
@@ -476,20 +493,17 @@ class BdzBuildApp(App):
                 spec_code = project["buildozer_spec"]
                 workflow_yml = self._default_android_workflow()
 
-                # إنشاء المستودع على GitHub
                 self.set_status(f"جارٍ إنشاء المستودع {repo_name} على GitHub...", 48)
                 self._create_github_repo(repo_name)
 
-                # رفع الملفات
-                self.set_status("جارٍ رفع ملفات المشروع إلى GitHub...", 58)
+                self.set_status("جارٍ رفع الملفات إلى المستودع...", 58)
                 self._upload_file(repo_name, "main.py", main_code, "Add main.py via Bdz Build App")
                 self._upload_file(repo_name, "buildozer.spec", spec_code, "Add buildozer.spec via Bdz Build App")
                 self._upload_file(repo_name, ".github/workflows/build.yml", workflow_yml, "Add build workflow")
 
-                # مراقبة البناء + الإصلاح التلقائي عند الفشل
                 attempt = 1
                 while attempt <= self.max_fix_attempts:
-                    self.set_status(f"قيد التشغيل على GitHub (المحاولة {attempt}/{self.max_fix_attempts})...", 68)
+                    self.set_status(f"قيد البناء على GitHub (المحاولة {attempt}/{self.max_fix_attempts})...", 68)
                     run_info = self._wait_for_workflow(repo_name)
                     conclusion = run_info.get("conclusion")
 
@@ -500,22 +514,21 @@ class BdzBuildApp(App):
                         self.set_output(
                             f"تم بناء التطبيق بنجاح!\n"
                             f"المستودع: {self.session['github_user']}/{repo_name}\n"
-                            f"اضغط على زر (نقل للتنزيلات) لحفظ ملف التطبيق في هاتفك."
+                            f"اضغط على زر (نقل للتنزيلات) لحفظ ملف APK في هاتفك."
                         )
                         Clock.schedule_once(lambda *_: setattr(self.download_btn, "disabled", False))
                         return
 
-                    # فشل البناء -> قراءة Logs وإعادة التصحيح
                     self.set_status(f"فشل البناء — جارٍ قراءة Logs وإصلاح الكود ({attempt})...", 72)
                     logs_tail = self._fetch_failed_logs(repo_name, run_info["id"])
-                    self.set_output(f"تم اكتشاف خطأ في البناء. جارٍ التحليل والإصلاح التلقائي...\n\nمقتطف من الخطأ:\n{logs_tail[-900:]}")
+                    self.set_output(f"تم اكتشاف خطأ في البناء. جارٍ قراءة السجل وإعادة التصحيح...\n\nمقتطف الخطأ:\n{logs_tail[-900:]}")
 
                     fix_prompt = (
                         "فشل بناء تطبيق Kivy/Buildozer على GitHub Actions.\n"
                         f"سجل الأخطاء (Logs):\n{logs_tail[-4000:]}\n\n"
                         f"الكود الحالي main.py:\n{main_code}\n\n"
                         f"ملف buildozer.spec الحالي:\n{spec_code}\n\n"
-                        "أصلح السبب البرمجي وأعد النتيجة بصيغة JSON فقط:\n"
+                        "أصلح الخلل البرمجي أو نقص المكتبات وأعد النتيجة بصيغة JSON فقط:\n"
                         '{"main_py": "الكود المصحح", "buildozer_spec": "ملف buildozer.spec المصحح"}'
                     )
                     fixed = json.loads(self.call_gemini(fix_prompt, json_mode=True))
@@ -671,4 +684,3 @@ jobs:
 
 if __name__ == "__main__":
     BdzBuildApp().run()
-
