@@ -22,12 +22,24 @@ jobs:
           sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
           pip install --upgrade pip buildozer cython==0.29.36
 
+      - name: Pre-accept Android SDK Licenses & Install build-tools 33.0.2
+        run: |
+          mkdir -p ~/.buildozer/android/platform/android-sdk
+          yes | buildozer android debug || true
+          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
+          if [ -d "$SDK_DIR/cmdline-tools/latest/bin" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platforms;android-33" "build-tools;33.0.2" --licenses || true
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platforms;android-33" "build-tools;33.0.2"
+          elif [ -d "$SDK_DIR/tools/bin" ]; then
+            yes | "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" "platforms;android-33" "build-tools;33.0.2" --licenses || true
+            "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" "platforms;android-33" "build-tools;33.0.2"
+          fi
+
       - name: Build APK
-        run: buildozer -v android debug
+        run: yes | buildozer -v android debug
 
       - name: Upload BdzBuildApp APK
         uses: actions/upload-artifact@v4
         with:
           name: BdzBuildApp-APK
           path: bin/*.apk
-
