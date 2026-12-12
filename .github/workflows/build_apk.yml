@@ -8,23 +8,43 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+
     env:
       ANDROID_HOME: /home/runner/.buildozer/android/platform/android-sdk
       ANDROID_SDK_ROOT: /home/runner/.buildozer/android/platform/android-sdk
       JAVA_HOME: /usr/lib/jvm/temurin-17-jdk-amd64
       ACLOCAL_PATH: /usr/share/aclocal
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Set up Python
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Install Buildozer & System Tools
+      - name: Install system and build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+          sudo apt-get install -y \
+            build-essential \
+            git \
+            zip \
+            unzip \
+            openjdk-17-jdk \
+            autoconf \
+            automake \
+            libtool \
+            libltdl-dev \
+            pkg-config \
+            zlib1g-dev \
+            libncurses5-dev \
+            libncursesw5-dev \
+            libtinfo6 \
+            cmake \
+            libffi-dev \
+            libssl-dev
           pip install --upgrade pip buildozer cython==0.29.36
 
       - name: Prepare Android SDK 33.0.2
@@ -32,27 +52,34 @@ jobs:
           set -e
           SDK_DIR="/home/runner/.buildozer/android/platform/android-sdk"
           mkdir -p "$SDK_DIR/cmdline-tools"
+
           if [ ! -d "$SDK_DIR/cmdline-tools/latest" ]; then
             curl -fSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
             unzip -q /tmp/cmdtools.zip -d "$SDK_DIR/cmdline-tools"
             mv "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
           fi
+
           mkdir -p "$SDK_DIR/tools/bin"
           ln -sf "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "$SDK_DIR/tools/bin/sdkmanager"
-          (yes || true) | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses
-          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
 
-      - name: Build APK
+          (yes || true) | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" \
+            "platform-tools" \
+            "platforms;android-33" \
+            "build-tools;33.0.2"
+
+      - name: Build Android APK
         run: |
           export PATH="/home/runner/.buildozer/android/platform/android-sdk/build-tools/33.0.2:$JAVA_HOME/bin:$PATH"
           export ACLOCAL_PATH="/usr/share/aclocal"
+
           buildozer -v android debug > build.log 2>&1 || {
             echo "================ CAUSE BEFORE ENVIRONMENT ================"
             awk '/# ENVIRONMENT:/{exit} {print}' build.log | tail -n 50
             exit 1
           }
 
-      - name: Upload BdzBuildApp APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: BdzBuildApp-APK
