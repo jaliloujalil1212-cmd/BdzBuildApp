@@ -74,9 +74,10 @@ jobs:
           export PATH="/home/runner/.buildozer/android/platform/android-sdk/build-tools/33.0.2:$JAVA_HOME/bin:$PATH"
           export ACLOCAL_PATH="/usr/share/aclocal"
 
+          rm -rf .buildozer/android/platform/build-arm64-v8a/build/bootstrap_builds/sdl2 || true
           buildozer -v android debug > build.log 2>&1 || {
-            echo "================ SDL PATCH / CAUSE ================"
-            grep -n -C 15 "SDLActivity.java.patch\|patch:" build.log | tail -n 50
+            echo "================ REAL ERROR TAIL ================"
+            tail -n 60 build.log
             exit 1
           }
 

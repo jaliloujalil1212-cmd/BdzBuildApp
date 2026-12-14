@@ -5,7 +5,7 @@ package.domain = org.bdz
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json
 version = 2.0
-requirements = python3,kivy,requests,arabic-reshaper,python-bidi,sdl2==2.28.5
+requirements = python3,kivy,requests,arabic-reshaper,python-bidi
 orientation = portrait
 fullscreen = 0
 android.permissions = INTERNET,WRITE_EXTERNAL_STORAGE,READ_EXTERNAL_STORAGE
