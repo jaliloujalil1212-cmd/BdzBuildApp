@@ -29,17 +29,20 @@ try:
 except Exception:
     HAS_AR = False
 
+# ألوان الواجهة الداكنة OLED Dark
 BG_OLED = (0.02, 0.02, 0.03, 1)
 CARD_DARK = (0.08, 0.09, 0.11, 1)
 INPUT_DARK = (0.11, 0.12, 0.15, 1)
 ACCENT_BLUE = (0.18, 0.42, 0.92, 1)
 ACCENT_PURPLE = (0.48, 0.28, 0.92, 1)
 GREEN_OK = (0.16, 0.78, 0.42, 1)
+RED_ERR = (0.88, 0.26, 0.28, 1)
 TEXT_WHITE = (0.96, 0.97, 0.99, 1)
 TEXT_MUTED = (0.62, 0.65, 0.72, 1)
 
 Window.clearcolor = BG_OLED
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 APP_DATA_DIR = os.path.join(os.path.expanduser("~"), ".bdz_build_local")
 SESSIONS_DIR = os.path.join(APP_DATA_DIR, "sessions")
 ACCOUNTS_FILE = os.path.join(APP_DATA_DIR, "accounts.json")
@@ -51,16 +54,11 @@ for _d in (APP_DATA_DIR, SESSIONS_DIR, BUILDS_DIR):
     except Exception:
         pass
 
-SYSTEM_PROMPT = (
-    "أنت مساعد هندسة وبناء تطبيقات ذكي مدمج في تطبيق bdz build بواسطة bdz. "
-    "مهمتك الوحيدة هي تصميم وبناء وتصحيح تطبيقات الهواتف وسطح المكتب والويب وكتابة أكوادها البرمجية. "
-    "يُمنع منعاً باتاً الإجابة عن أي موضوع خارج تطوير التطبيقات والبرمجة؛ إذا سألك المستخدم عن أي شيء آخر اعتذر باختصار شديد واطلب منه العودة لمشروع التطبيق."
-)
-
-
 
 def find_arabic_font() -> str:
     candidates = [
+        os.path.join(BASE_DIR, "assets", "fonts", "NotoNaskhArabic.ttf"),
+        "assets/fonts/NotoNaskhArabic.ttf",
         "/system/fonts/NotoNaskhArabic-Regular.ttf",
         "/system/fonts/NotoSansArabic-Regular.ttf",
         "/system/fonts/DroidSansArabic.ttf",
@@ -68,11 +66,17 @@ def find_arabic_font() -> str:
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]
     for p in candidates:
-        if os.path.exists(p):
+        if p and os.path.exists(p):
             return p
     return ""
 
+
 AR_FONT = find_arabic_font()
+
+
+def has_arabic(text: str) -> bool:
+    return any("\u0600" <= ch <= "\u06FF" for ch in (text or ""))
+
 
 def ar(text: str) -> str:
     if not text:
@@ -83,7 +87,7 @@ def ar(text: str) -> str:
     try:
         out = []
         for line in s.splitlines():
-            if any("\u0600" <= ch <= "\u06FF" for ch in line):
+            if has_arabic(line):
                 reshaped = arabic_reshaper.reshape(line)
                 out.append(get_display(reshaped))
             else:
@@ -93,20 +97,42 @@ def ar(text: str) -> str:
         return s
 
 
-def style_box(widget, color=CARD_DARK, radius=14):
-    with widget.canvas.before:
-        Color(*color)
-        rect = RoundedRectangle(pos=widget.pos, size=widget.size, radius=[dp(radius)])
-    widget.bind(
-        pos=lambda inst, val: setattr(rect, "pos", val),
-        size=lambda inst, val: setattr(rect, "size", val),
-    )
+def apply_font_kwargs(kwargs: dict, text_sample: str = ""):
+    if AR_FONT and "font_name" not in kwargs:
+        kwargs["font_name"] = AR_FONT
+    return kwargs
+
+
+class ArLabel(Label):
+    def __init__(self, **kwargs):
+        raw = kwargs.get("text", "")
+        if has_arabic(raw):
+            kwargs["text"] = ar(raw)
+        apply_font_kwargs(kwargs, raw)
+        super().__init__(**kwargs)
+
+    def set_ar_text(self, raw: str):
+        self.text = ar(raw) if has_arabic(raw) else str(raw)
+
+
+class ArTextInput(TextInput):
+    def __init__(self, **kwargs):
+        hint = kwargs.get("hint_text", "")
+        if has_arabic(hint):
+            kwargs["hint_text"] = ar(hint)
+        txt = kwargs.get("text", "")
+        if has_arabic(txt):
+            kwargs["text"] = ar(txt)
+        apply_font_kwargs(kwargs, hint or txt)
+        super().__init__(**kwargs)
 
 
 class FlatButton(Button):
     def __init__(self, bg_color=CARD_DARK, radius=12, **kwargs):
-        if AR_FONT and 'font_name' not in kwargs:
-            kwargs['font_name'] = AR_FONT
+        raw = kwargs.get("text", "")
+        if has_arabic(raw):
+            kwargs["text"] = ar(raw)
+        apply_font_kwargs(kwargs, raw)
         super().__init__(**kwargs)
         self.background_normal = ""
         self.background_down = ""
@@ -125,110 +151,25 @@ class FlatButton(Button):
     def set_bg(self, color):
         self._c.rgba = color
 
-
-class AnimatedLoaderRing(BoxLayout):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.size_hint = (None, None)
-        self.size = (dp(110), dp(110))
-        self.angle = 0.0
-        self.pulse = 0.0
-        with self.canvas:
-            self._bg_col = Color(0.14, 0.16, 0.22, 1)
-            self._bg_ring = Line(circle=(0, 0, dp(42)), width=dp(4))
-            self._arc_col = Color(*ACCENT_BLUE)
-            self._arc_ring = Line(circle=(0, 0, dp(42), 0, 110), width=dp(4.5), cap="round")
-            self._orb_col = Color(*ACCENT_PURPLE)
-            self._orb = Ellipse(pos=(0, 0), size=(dp(14), dp(14)))
-        self.bind(pos=self._redraw, size=self._redraw)
-        self._ev = Clock.schedule_interval(self._tick, 1 / 60.0)
-
-    def _redraw(self, *_):
-        cx = self.x + self.width / 2.0
-        cy = self.y + self.height / 2.0
-        r = min(self.width, self.height) * 0.36
-        self._bg_ring.circle = (cx, cy, r)
-        start_a = self.angle
-        end_a = self.angle + 115
-        self._arc_ring.circle = (cx, cy, r, start_a, end_a)
-        rad = math.radians(self.angle + 55)
-        ox = cx + r * math.cos(rad) - dp(7)
-        oy = cy + r * math.sin(rad) - dp(7)
-        self._orb.pos = (ox, oy)
-        self._orb.size = (dp(14), dp(14))
-
-    def _tick(self, dt):
-        self.angle = (self.angle + 240 * dt) % 360.0
-        self.pulse += dt * 4.0
-        mix = 0.5 + 0.5 * math.sin(self.pulse)
-        self._arc_col.rgba = (
-            ACCENT_BLUE[0] * (1 - mix) + ACCENT_PURPLE[0] * mix,
-            ACCENT_BLUE[1] * (1 - mix) + ACCENT_PURPLE[1] * mix,
-            ACCENT_BLUE[2] * (1 - mix) + ACCENT_PURPLE[2] * mix,
-            1,
-        )
-        self._redraw()
-
-    def stop_anim(self):
-        if hasattr(self, "_ev") and self._ev:
-            self._ev.cancel()
+    def set_ar_text(self, raw: str):
+        self.text = ar(raw) if has_arabic(raw) else str(raw)
 
 
-class SplashScreen(Screen):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        outer = BoxLayout(orientation="vertical", padding=dp(24), spacing=dp(14))
-        outer.add_widget(Label())
+def style_box(widget, color=CARD_DARK, radius=14):
+    with widget.canvas.before:
+        Color(*color)
+        rect = RoundedRectangle(pos=widget.pos, size=widget.size, radius=[dp(radius)])
+    widget.bind(
+        pos=lambda inst, val: setattr(rect, "pos", val),
+        size=lambda inst, val: setattr(rect, "size", val),
+    )
 
-        center = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(260), spacing=dp(10))
-        anim_wrap = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(120))
-        anim_wrap.add_widget(Label())
-        self.ring = AnimatedLoaderRing()
-        anim_wrap.add_widget(self.ring)
-        anim_wrap.add_widget(Label())
 
-        app_name_lbl = Label(
-            text="bdz build",
-            font_size="30sp",
-            bold=True,
-            color=TEXT_WHITE,
-            size_hint_y=None,
-            height=dp(44),
-        )
-        creator_lbl = Label(
-            text="bdz",
-            font_size="18sp",
-            bold=True,
-            color=ACCENT_BLUE,
-            size_hint_y=None,
-            height=dp(30),
-        )
-        status_lbl = Label(
-            text=ar("جاري تجهيز بيئة البناء..."),
-            font_size="13sp",
-            color=TEXT_MUTED,
-            size_hint_y=None,
-            height=dp(26),
-        )
-
-        center.add_widget(anim_wrap)
-        center.add_widget(app_name_lbl)
-        center.add_widget(creator_lbl)
-        center.add_widget(status_lbl)
-        outer.add_widget(center)
-        outer.add_widget(Label())
-        self.add_widget(outer)
-
-    def on_enter(self):
-        Clock.schedule_once(self._go_next, 1.8)
-
-    def _go_next(self, _dt):
-        try:
-            self.ring.stop_anim()
-        except Exception:
-            pass
-        if self.manager:
-            self.manager.current = "workspace"
+SYSTEM_PROMPT = (
+    "أنت مساعد هندسة وبناء تطبيقات ذكي مدمج في تطبيق bdz build بواسطة bdz. "
+    "مهمتك الوحيدة هي تصميم وبناء وتصحيح تطبيقات الهواتف وسطح المكتب والويب وكتابة أكوادها البرمجية. "
+    "يُمنع منعاً باتاً الإجابة عن أي موضوع خارج تطوير التطبيقات والبرمجة؛ إذا سألك المستخدم عن أي شيء آخر اعتذر باختصار شديد واطلب منه العودة لمشروع التطبيق."
+)
 
 
 class LocalStorage:
@@ -238,8 +179,10 @@ class LocalStorage:
             "google_email": "",
             "gemini_api_key": "",
             "gemini_model": "gemini-2.5-flash",
+            "google_connected": False,
             "github_username": "",
             "github_token": "",
+            "github_connected": False,
         }
         if os.path.exists(ACCOUNTS_FILE):
             try:
@@ -309,19 +252,50 @@ class LocalStorage:
         return sess
 
 
+class AuthManager:
+    @staticmethod
+    def verify_google_ai_studio(api_key: str, model: str = "gemini-2.5-flash") -> tuple:
+        key = (api_key or "").strip()
+        if not key:
+            return False, "أدخل مفتاح Google AI Studio API Key أولاً."
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": "قل جاهز لبناء التطبيقات بكلمة واحدة"}]}],
+            "generationConfig": {"maxOutputTokens": 20},
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=25)
+        if resp.status_code == 200:
+            return True, "تم تسجيل الدخول والربط مع Google AI Studio بنجاح."
+        return False, f"فشل التحقق من Google AI Studio ({resp.status_code})."
+
+    @staticmethod
+    def verify_github_login(token: str) -> tuple:
+        tok = (token or "").strip()
+        if not tok:
+            return False, "", "أدخل رمز GitHub Token أولاً."
+        headers = {
+            "Authorization": f"Bearer {tok}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        resp = requests.get("https://api.github.com/user", headers=headers, timeout=25)
+        if resp.status_code == 200:
+            login = resp.json().get("login", "")
+            return True, login, f"تم تسجيل الدخول إلى GitHub باسم @{login}."
+        return False, "", f"فشل تسجيل الدخول إلى GitHub ({resp.status_code})."
+
+
 class AIEngine:
     @staticmethod
     def think_and_generate(accounts: dict, history: list, user_text: str, mode: str) -> str:
         api_key = accounts.get("gemini_api_key", "").strip()
         model = accounts.get("gemini_model", "gemini-2.5-flash").strip()
         if not api_key:
-            return "تنبيه: يرجى ربط حساب Google (Gemini API Key) من قائمة الحسابات أولاً."
+            return "تنبيه: يرجى تسجيل الدخول وربط حساب Google AI Studio من شاشة الحسابات أولاً."
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        headers = {
-            "x-goog-api-key": api_key,
-            "Content-Type": "application/json",
-        }
+        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
 
         mode_hint = (
             "الوضع الحالي: Tâche (تنفيذ وبناء تطبيق فعلي). قدّم كود Python/Kivy الكامل القابل للتشغيل داخل ملف main.py بوضوح."
@@ -342,8 +316,7 @@ class AIEngine:
         }
         resp = requests.post(url, headers=headers, json=payload, timeout=60)
         resp.raise_for_status()
-        data = resp.json()
-        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        parts = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
         return "\n".join(p.get("text", "") for p in parts).strip() or "لم يرد رد من الذكاء الاصطناعي."
 
     @staticmethod
@@ -423,7 +396,7 @@ class GitHubBuilder:
         token = accounts.get("github_token", "").strip()
         username = accounts.get("github_username", "").strip()
         if not token or not username:
-            log_cb("خطأ: حساب GitHub غير مرتبط. اربط الحساب أولاً من قائمة الحسابات.")
+            log_cb("خطأ: يرجى تسجيل الدخول إلى حساب GitHub أولاً من شاشة الحسابات.")
             return
 
         repo_name = session["repo_name"]
@@ -435,7 +408,7 @@ title = {session['name']}
 package.name = {re.sub(r'[^a-z0-9]', '', repo_name.lower()) or 'bdzgeneratedapp'}
 package.domain = org.bdz
 source.dir = .
-source.include_exts = py,png,jpg,kv,atlas,json
+source.include_exts = py,png,jpg,kv,atlas,json,ttf
 version = 1.0
 requirements = python3,kivy,requests,arabic-reshaper,python-bidi
 orientation = portrait
@@ -475,7 +448,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential patch git zip unzip openjdk-17-jdk autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+          sudo apt-get install -y build-essential patch git zip unzip openjdk-17-jdk autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev fonts-noto-core
           pip install --upgrade pip buildozer cython==0.29.36
       - name: SDK 33.0.2
         run: |
@@ -563,6 +536,87 @@ jobs:
         log_cb("البناء لا يزال قيد التنفيذ في السحابة، يمكنك متابعته من تبويب العمليات.")
 
 
+class AnimatedLoaderRing(BoxLayout):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.size_hint = (None, None)
+        self.size = (dp(110), dp(110))
+        self.angle = 0.0
+        self.pulse = 0.0
+        with self.canvas:
+            Color(0.14, 0.16, 0.22, 1)
+            self._bg_ring = Line(circle=(0, 0, dp(42)), width=dp(4))
+            self._arc_col = Color(*ACCENT_BLUE)
+            self._arc_ring = Line(circle=(0, 0, dp(42), 0, 110), width=dp(4.5), cap="round")
+            Color(*ACCENT_PURPLE)
+            self._orb = Ellipse(pos=(0, 0), size=(dp(14), dp(14)))
+        self.bind(pos=self._redraw, size=self._redraw)
+        self._ev = Clock.schedule_interval(self._tick, 1 / 60.0)
+
+    def _redraw(self, *_):
+        cx = self.x + self.width / 2.0
+        cy = self.y + self.height / 2.0
+        r = min(self.width, self.height) * 0.36
+        self._bg_ring.circle = (cx, cy, r)
+        self._arc_ring.circle = (cx, cy, r, self.angle, self.angle + 115)
+        rad = math.radians(self.angle + 55)
+        self._orb.pos = (cx + r * math.cos(rad) - dp(7), cy + r * math.sin(rad) - dp(7))
+        self._orb.size = (dp(14), dp(14))
+
+    def _tick(self, dt):
+        self.angle = (self.angle + 240 * dt) % 360.0
+        self.pulse += dt * 4.0
+        mix = 0.5 + 0.5 * math.sin(self.pulse)
+        self._arc_col.rgba = (
+            ACCENT_BLUE[0] * (1 - mix) + ACCENT_PURPLE[0] * mix,
+            ACCENT_BLUE[1] * (1 - mix) + ACCENT_PURPLE[1] * mix,
+            ACCENT_BLUE[2] * (1 - mix) + ACCENT_PURPLE[2] * mix,
+            1,
+        )
+        self._redraw()
+
+    def stop_anim(self):
+        if hasattr(self, "_ev") and self._ev:
+            self._ev.cancel()
+
+
+class SplashScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        outer = BoxLayout(orientation="vertical", padding=dp(24), spacing=dp(14))
+        outer.add_widget(ArLabel())
+
+        center = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(260), spacing=dp(10))
+        anim_wrap = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(120))
+        anim_wrap.add_widget(ArLabel())
+        self.ring = AnimatedLoaderRing()
+        anim_wrap.add_widget(self.ring)
+        anim_wrap.add_widget(ArLabel())
+
+        app_name_lbl = ArLabel(text="bdz build", font_size="30sp", bold=True, color=TEXT_WHITE, size_hint_y=None, height=dp(44))
+        creator_lbl = ArLabel(text="bdz", font_size="18sp", bold=True, color=ACCENT_BLUE, size_hint_y=None, height=dp(30))
+        status_lbl = ArLabel(text="جاري تجهيز بيئة البناء...", font_size="14sp", color=TEXT_MUTED, size_hint_y=None, height=dp(28))
+
+        center.add_widget(anim_wrap)
+        center.add_widget(app_name_lbl)
+        center.add_widget(creator_lbl)
+        center.add_widget(status_lbl)
+        outer.add_widget(center)
+        outer.add_widget(ArLabel())
+        self.add_widget(outer)
+
+    def on_enter(self):
+        Clock.schedule_once(self._go_next, 1.8)
+
+    def _go_next(self, _dt):
+        try:
+            self.ring.stop_anim()
+        except Exception:
+            pass
+        if self.manager:
+            self.manager.current = "workspace"
+
+
 class MainWorkspaceScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -572,17 +626,10 @@ class MainWorkspaceScreen(Screen):
         menu_btn = FlatButton(text="=", size_hint_x=None, width=dp(46), bg_color=CARD_DARK, font_size="20sp")
         menu_btn.bind(on_press=lambda _: setattr(self.manager, "current", "drawer"))
 
-        self.title_btn = FlatButton(text="bdz build  v", bg_color=BG_OLED, font_size="17sp", bold=True)
+        self.title_btn = FlatButton(text="bdz build", bg_color=BG_OLED, font_size="16sp", bold=True)
         self.title_btn.bind(on_press=lambda _: setattr(self.manager, "current", "sessions"))
 
-        sessions_btn = FlatButton(
-            text=ar("الجلسات"),
-            size_hint_x=None,
-            width=dp(92),
-            bg_color=ACCENT_BLUE,
-            font_size="14sp",
-            bold=True,
-        )
+        sessions_btn = FlatButton(text="الجلسات", size_hint_x=None, width=dp(96), bg_color=ACCENT_BLUE, font_size="14sp", bold=True)
         sessions_btn.bind(on_press=lambda _: setattr(self.manager, "current", "sessions"))
 
         top_bar.add_widget(menu_btn)
@@ -611,8 +658,8 @@ class MainWorkspaceScreen(Screen):
         new_sess_btn = FlatButton(text="+", size_hint_x=None, width=dp(38), bg_color=CARD_DARK, radius=19, font_size="20sp")
         new_sess_btn.bind(on_press=self.create_new_app_session)
 
-        self.prompt_input = TextInput(
-            hint_text=ar("صف التطبيق الذي تريد بناءه..."),
+        self.prompt_input = ArTextInput(
+            hint_text="صف التطبيق الذي تريد بناءه...",
             background_color=(0, 0, 0, 0),
             foreground_color=TEXT_WHITE,
             hint_text_color=TEXT_MUTED,
@@ -622,7 +669,7 @@ class MainWorkspaceScreen(Screen):
         )
         self.prompt_input.bind(on_text_validate=self.on_send)
 
-        send_btn = FlatButton(text=ar("إرسال"), size_hint_x=None, width=dp(72), bg_color=ACCENT_BLUE, radius=18, bold=True)
+        send_btn = FlatButton(text="إرسال", size_hint_x=None, width=dp(76), bg_color=ACCENT_BLUE, radius=18, bold=True)
         send_btn.bind(on_press=self.on_send)
 
         input_card.add_widget(new_sess_btn)
@@ -650,7 +697,7 @@ class MainWorkspaceScreen(Screen):
     def refresh_ui(self):
         app = App.get_running_app()
         sess = app.current_session
-        self.title_btn.text = ar(f"bdz build • {sess['name'][:18]}")
+        self.title_btn.set_ar_text(f"bdz build • {sess['name'][:18]}")
         mode = sess.get("mode", "chat")
         self.chat_mode_btn.set_bg(INPUT_DARK if mode == "chat" else BG_OLED)
         self.task_mode_btn.set_bg(ACCENT_PURPLE if mode == "task" else BG_OLED)
@@ -659,11 +706,11 @@ class MainWorkspaceScreen(Screen):
         msgs = sess.get("messages", [])
         if not msgs:
             welcome = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(260), padding=[0, dp(45)], spacing=dp(10))
-            logo = Label(text="bdz build", font_size="32sp", bold=True, color=ACCENT_BLUE)
-            greet = Label(text="bdz", font_size="20sp", bold=True, color=TEXT_WHITE)
-            sub = Label(
-                text=ar("اختر Chat للتخمين المعماري أو Tâche لبناء المستودع وتوليد APK تلقائياً"),
-                font_size="13sp",
+            logo = ArLabel(text="bdz build", font_size="32sp", bold=True, color=ACCENT_BLUE)
+            greet = ArLabel(text="bdz", font_size="20sp", bold=True, color=TEXT_WHITE)
+            sub = ArLabel(
+                text="اختر Chat للتخطيط أو Tâche لبناء المستودع وتوليد APK تلقائياً",
+                font_size="14sp",
                 color=TEXT_MUTED,
             )
             welcome.add_widget(logo)
@@ -675,10 +722,10 @@ class MainWorkspaceScreen(Screen):
                 bubble = BoxLayout(orientation="vertical", size_hint_y=None, padding=dp(12))
                 is_user = m["role"] == "user"
                 style_box(bubble, color=INPUT_DARK if is_user else CARD_DARK, radius=16)
-                lbl = Label(
-                    text=ar(m["text"]),
+                lbl = ArLabel(
+                    text=m["text"],
                     size_hint_y=None,
-                    halign="right" if any("\u0600" <= c <= "\u06FF" for c in m["text"]) else "left",
+                    halign="right" if has_arabic(m["text"]) else "left",
                     valign="top",
                     color=TEXT_WHITE,
                     text_size=(Window.width - dp(56), None),
@@ -689,9 +736,9 @@ class MainWorkspaceScreen(Screen):
 
             if sess.get("generated_code"):
                 build_now_btn = FlatButton(
-                    text=ar("إنشاء مستودع GitHub وبناء APK الآن"),
+                    text="إنشاء مستودع GitHub وبناء APK الآن",
                     size_hint_y=None,
-                    height=dp(44),
+                    height=dp(46),
                     bg_color=GREEN_OK,
                     bold=True,
                 )
@@ -768,39 +815,38 @@ class DrawerMenuScreen(Screen):
         box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(12))
 
         header = BoxLayout(size_hint_y=None, height=dp(44))
-        header.add_widget(Label(text="bdz build", font_size="20sp", bold=True, halign="left", text_size=(dp(200), None)))
+        header.add_widget(ArLabel(text="bdz build", font_size="20sp", bold=True))
         close_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
         close_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
         header.add_widget(close_btn)
         box.add_widget(header)
 
         quick_row = GridLayout(cols=2, size_hint_y=None, height=dp(48), spacing=dp(10))
-        acc_btn = FlatButton(text=ar("الحسابات"), bg_color=CARD_DARK, bold=True)
+        acc_btn = FlatButton(text="تسجيل الدخول / الحسابات", bg_color=CARD_DARK, bold=True)
         acc_btn.bind(on_press=lambda _: setattr(self.manager, "current", "accounts"))
-        cfg_btn = FlatButton(text=ar("الإعدادات"), bg_color=CARD_DARK, bold=True)
-        cfg_btn.bind(on_press=lambda _: setattr(self.manager, "current", "accounts"))
+        sess_btn = FlatButton(text="الجلسات المحفوظة", bg_color=CARD_DARK, bold=True)
+        sess_btn.bind(on_press=lambda _: setattr(self.manager, "current", "sessions"))
         quick_row.add_widget(acc_btn)
-        quick_row.add_widget(cfg_btn)
+        quick_row.add_widget(sess_btn)
         box.add_widget(quick_row)
 
         items = [
-            (ar("الجلسات المحفوظة (تعدد التطبيقات)"), "sessions"),
-            (ar("+ Nouveau notebook / تطبيق جديد"), "new_app"),
-            (ar("العمليات وحالة البناء"), "sessions"),
-            (ar("التطبيقات المبنية (APK)"), "built_apps"),
+            ("+ تطبيق جديد / Notebook", "new_app"),
+            ("العمليات وحالة البناء", "sessions"),
+            ("التطبيقات المبنية (APK)", "built_apps"),
         ]
         for label_text, target in items:
             btn = FlatButton(text=label_text, size_hint_y=None, height=dp(48), bg_color=INPUT_DARK)
             btn.bind(on_press=lambda inst, t=target: self.handle_nav(t))
             box.add_widget(btn)
 
-        box.add_widget(Label())
+        box.add_widget(ArLabel())
 
         bottom_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
-        plan_btn = FlatButton(text="bdz", bg_color=ACCENT_BLUE, radius=22, bold=True)
+        brand_btn = FlatButton(text="bdz", bg_color=ACCENT_BLUE, radius=22, bold=True)
         chat_btn = FlatButton(text="Discuter", bg_color=ACCENT_BLUE, radius=22, bold=True)
         chat_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
-        bottom_bar.add_widget(plan_btn)
+        bottom_bar.add_widget(brand_btn)
         bottom_bar.add_widget(chat_btn)
         box.add_widget(bottom_bar)
 
@@ -821,8 +867,8 @@ class SessionsScreen(Screen):
         box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
 
         header = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
-        header.add_widget(Label(text=ar("جلسات بناء التطبيقات (محلياً)"), font_size="18sp", bold=True))
-        new_btn = FlatButton(text=ar("+ جديد"), size_hint_x=None, width=dp(84), bg_color=ACCENT_BLUE, bold=True)
+        header.add_widget(ArLabel(text="جلسات بناء التطبيقات (محلياً)", font_size="17sp", bold=True))
+        new_btn = FlatButton(text="+ جديد", size_hint_x=None, width=dp(84), bg_color=ACCENT_BLUE, bold=True)
         new_btn.bind(on_press=self.new_session)
         back_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
         back_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
@@ -841,17 +887,17 @@ class SessionsScreen(Screen):
         self.list_box.clear_widgets()
         sessions = LocalStorage.list_sessions()
         for sess in sessions:
-            card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(82), padding=dp(12), spacing=dp(4))
+            card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(86), padding=dp(12), spacing=dp(4))
             style_box(card, color=CARD_DARK, radius=14)
             top = BoxLayout()
-            top.add_widget(Label(text=ar(sess["name"]), bold=True, halign="right", text_size=(dp(210), None)))
-            open_btn = FlatButton(text=ar("فتح الجلسة"), size_hint_x=None, width=dp(96), bg_color=ACCENT_BLUE)
+            top.add_widget(ArLabel(text=sess["name"], bold=True))
+            open_btn = FlatButton(text="فتح الجلسة", size_hint_x=None, width=dp(100), bg_color=ACCENT_BLUE)
             open_btn.bind(on_press=lambda inst, s=sess: self.open_session(s))
             top.add_widget(open_btn)
             card.add_widget(top)
             card.add_widget(
-                Label(
-                    text=ar(f"المستودع: {sess['repo_name']}  |  الحالة: {sess.get('status', 'نشط')}"),
+                ArLabel(
+                    text=f"المستودع: {sess['repo_name']}  |  الحالة: {sess.get('status', 'نشط')}",
                     font_size="12sp",
                     color=TEXT_MUTED,
                 )
@@ -872,7 +918,7 @@ class BuiltAppsScreen(Screen):
         super().__init__(**kwargs)
         box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
         header = BoxLayout(size_hint_y=None, height=dp(46))
-        header.add_widget(Label(text=ar("التطبيقات المبنية (APK)"), font_size="18sp", bold=True))
+        header.add_widget(ArLabel(text="التطبيقات المبنية (APK)", font_size="18sp", bold=True))
         back_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
         back_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
         header.add_widget(back_btn)
@@ -889,71 +935,66 @@ class BuiltAppsScreen(Screen):
         except Exception:
             files = []
         if not files:
-            self.list_box.add_widget(Label(text=ar("لا توجد ملفات APK مبنية محلياً بعد."), color=TEXT_MUTED))
+            self.list_box.add_widget(ArLabel(text="لا توجد ملفات APK مبنية محلياً بعد.", color=TEXT_MUTED))
         else:
             for fn in files:
                 row = BoxLayout(size_hint_y=None, height=dp(54), padding=dp(10))
                 style_box(row, color=CARD_DARK, radius=12)
-                row.add_widget(Label(text=f"{fn}  ({os.path.join(BUILDS_DIR, fn)})", font_size="12sp"))
+                row.add_widget(ArLabel(text=f"{fn}  ({os.path.join(BUILDS_DIR, fn)})", font_size="12sp"))
                 self.list_box.add_widget(row)
 
 
 class AccountsScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(12))
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
 
         header = BoxLayout(size_hint_y=None, height=dp(44))
-        header.add_widget(Label(text="bdz build", font_size="19sp", bold=True))
+        header.add_widget(ArLabel(text="bdz build", font_size="19sp", bold=True))
         close_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
         close_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
         header.add_widget(close_btn)
         box.add_widget(header)
 
-        box.add_widget(Label(text=ar("الحسابات المرتبطة"), font_size="22sp", bold=True, size_hint_y=None, height=dp(34)))
-        box.add_widget(
-            Label(
-                text=ar("إدارة الربط المحلي مع Google AI Studio و GitHub"),
-                font_size="13sp",
-                color=TEXT_MUTED,
-                size_hint_y=None,
-                height=dp(24),
-            )
-        )
+        box.add_widget(ArLabel(text="تسجيل الدخول والحسابات المرتبطة", font_size="20sp", bold=True, size_hint_y=None, height=dp(34)))
 
-        g_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(155), padding=dp(12), spacing=dp(6))
+        # بطاقة تسجيل الدخول لحساب Google / AI Studio
+        g_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(185), padding=dp(12), spacing=dp(6))
         style_box(g_card, color=CARD_DARK, radius=16)
-        self.g_status = Label(text=ar("• حساب Google (AI Studio)"), bold=True, color=GREEN_OK, size_hint_y=None, height=dp(26))
-        self.g_email = TextInput(hint_text="user@gmail.com", multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
-        self.g_key = TextInput(hint_text="Google AI Studio API Key", password=True, multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        self.g_status = ArLabel(text="حساب Google (AI Studio)", bold=True, color=TEXT_MUTED, size_hint_y=None, height=dp(24))
+        self.g_email = ArTextInput(hint_text="البريد الإلكتروني user@gmail.com", multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        self.g_key = ArTextInput(hint_text="Google AI Studio API Key", password=True, multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        g_login_btn = FlatButton(text="تسجيل الدخول بحساب Google", size_hint_y=None, height=dp(38), bg_color=ACCENT_BLUE, bold=True)
+        g_login_btn.bind(on_press=self.login_google)
         g_card.add_widget(self.g_status)
         g_card.add_widget(self.g_email)
         g_card.add_widget(self.g_key)
+        g_card.add_widget(g_login_btn)
         box.add_widget(g_card)
 
-        gh_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(155), padding=dp(12), spacing=dp(6))
+        # بطاقة تسجيل الدخول لحساب GitHub
+        gh_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(185), padding=dp(12), spacing=dp(6))
         style_box(gh_card, color=CARD_DARK, radius=16)
-        self.gh_status = Label(text=ar("• حساب GitHub (إنشاء المستودعات والبناء)"), bold=True, color=GREEN_OK, size_hint_y=None, height=dp(26))
-        self.gh_user = TextInput(hint_text="GitHub @username", multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
-        self.gh_token = TextInput(hint_text="GitHub Personal Access Token (repo, workflow)", password=True, multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        self.gh_status = ArLabel(text="حساب GitHub (إنشاء المستودعات والبناء)", bold=True, color=TEXT_MUTED, size_hint_y=None, height=dp(24))
+        self.gh_user = ArTextInput(hint_text="اسم المستخدم على GitHub (اختياري - يُجلب تلقائياً)", multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        self.gh_token = ArTextInput(hint_text="GitHub Token (بصلاحية repo و workflow)", password=True, multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        gh_login_btn = FlatButton(text="تسجيل الدخول بحساب GitHub", size_hint_y=None, height=dp(38), bg_color=ACCENT_PURPLE, bold=True)
+        gh_login_btn.bind(on_press=self.login_github)
         gh_card.add_widget(self.gh_status)
         gh_card.add_widget(self.gh_user)
         gh_card.add_widget(self.gh_token)
+        gh_card.add_widget(gh_login_btn)
         box.add_widget(gh_card)
 
-        save_btn = FlatButton(text=ar("حفظ وتأكيد الربط محلياً"), size_hint_y=None, height=dp(48), bg_color=ACCENT_BLUE, bold=True)
-        save_btn.bind(on_press=self.save_all)
-        box.add_widget(save_btn)
-
-        self.note_lbl = Label(
-            text=ar("جميع المفاتيح والجلسات محفوظة محلياً على هاتفك فقط."),
-            font_size="12sp",
+        self.note_lbl = ArLabel(
+            text="يتم حفظ بيانات الدخول والجلسات محلياً على هاتفك فقط.",
+            font_size="13sp",
             color=TEXT_MUTED,
             size_hint_y=None,
-            height=dp(28),
+            height=dp(34),
         )
         box.add_widget(self.note_lbl)
-        box.add_widget(Label())
+        box.add_widget(ArLabel())
         self.add_widget(box)
 
     def on_pre_enter(self):
@@ -962,16 +1003,77 @@ class AccountsScreen(Screen):
         self.g_key.text = acc.get("gemini_api_key", "")
         self.gh_user.text = acc.get("github_username", "")
         self.gh_token.text = acc.get("github_token", "")
+        self._refresh_badges()
 
-    def save_all(self, _instance):
+    def _refresh_badges(self):
+        acc = App.get_running_app().accounts
+        if acc.get("google_connected") or acc.get("gemini_api_key"):
+            self.g_status.set_ar_text(f"• مرتبط بـ Google ({acc.get('google_email') or 'AI Studio'})")
+            self.g_status.color = GREEN_OK
+        else:
+            self.g_status.set_ar_text("• غير مرتبط بـ Google")
+            self.g_status.color = TEXT_MUTED
+
+        if acc.get("github_connected") or acc.get("github_token"):
+            self.gh_status.set_ar_text(f"• مرتبط بـ GitHub (@{acc.get('github_username') or 'user'})")
+            self.gh_status.color = GREEN_OK
+        else:
+            self.gh_status.set_ar_text("• غير مرتبط بـ GitHub")
+            self.gh_status.color = TEXT_MUTED
+
+    def login_google(self, _instance):
         app = App.get_running_app()
-        app.accounts["google_email"] = self.g_email.text.strip()
-        app.accounts["gemini_api_key"] = self.g_key.text.strip()
-        app.accounts["github_username"] = self.gh_user.text.strip().lstrip("@")
-        app.accounts["github_token"] = self.gh_token.text.strip()
-        LocalStorage.save_accounts(app.accounts)
-        self.note_lbl.text = ar("تم الربط وحفظ البيانات محلياً على الهاتف بنجاح!")
-        self.note_lbl.color = GREEN_OK
+        email = self.g_email.text.strip()
+        key = self.g_key.text.strip()
+        model = app.accounts.get("gemini_model", "gemini-2.5-flash")
+        self.note_lbl.set_ar_text("جاري التحقق من تسجيل الدخول بحساب Google AI Studio...")
+
+        def worker():
+            try:
+                ok, msg = AuthManager.verify_google_ai_studio(key, model)
+            except Exception as exc:
+                ok, msg = False, f"تعذر الاتصال: {exc}"
+
+            def apply_ui(_dt):
+                app.accounts["google_email"] = email
+                app.accounts["gemini_api_key"] = key
+                app.accounts["google_connected"] = bool(ok or key)
+                LocalStorage.save_accounts(app.accounts)
+                self._refresh_badges()
+                self.note_lbl.set_ar_text(msg)
+                self.note_lbl.color = GREEN_OK if ok else RED_ERR
+
+            Clock.schedule_once(apply_ui)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def login_github(self, _instance):
+        app = App.get_running_app()
+        manual_user = self.gh_user.text.strip().lstrip("@")
+        token = self.gh_token.text.strip()
+        self.note_lbl.set_ar_text("جاري تسجيل الدخول إلى حساب GitHub...")
+
+        def worker():
+            try:
+                ok, detected_user, msg = AuthManager.verify_github_login(token)
+            except Exception as exc:
+                ok, detected_user, msg = False, "", f"تعذر الاتصال بـ GitHub: {exc}"
+
+            def apply_ui(_dt):
+                final_user = detected_user or manual_user
+                if final_user:
+                    self.gh_user.text = final_user
+                app.accounts["github_username"] = final_user
+                app.accounts["github_token"] = token
+                app.accounts["github_connected"] = bool(ok or (token and final_user))
+                LocalStorage.save_accounts(app.accounts)
+                self._refresh_badges()
+                self.note_lbl.set_ar_text(msg)
+                self.note_lbl.color = GREEN_OK if ok else RED_ERR
+
+            Clock.schedule_once(apply_ui)
+
+        threading.Thread(target=worker, daemon=True).start()
 
 
 class BdzBuildApp(App):
