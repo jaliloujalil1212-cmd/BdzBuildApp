@@ -1,24 +1,24 @@
+import base64
+import io
 import json
+import math
 import os
 import re
 import threading
 import time
-import base64
 import zipfile
-import io
 import requests
 
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, Ellipse, Line, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
-from kivy.uix.popup import Popup
-from kivy.uix.screenmanager import Screen, ScreenManager, NoTransition
+from kivy.uix.screenmanager import NoTransition, Screen, ScreenManager
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
@@ -26,10 +26,9 @@ try:
     import arabic_reshaper
     from bidi.algorithm import get_display
     HAS_AR = True
-except ImportError:
+except Exception:
     HAS_AR = False
 
-# ألوان الواجهة الداكنة OLED Dark المستوحاة من التصميم
 BG_OLED = (0.02, 0.02, 0.03, 1)
 CARD_DARK = (0.08, 0.09, 0.11, 1)
 INPUT_DARK = (0.11, 0.12, 0.15, 1)
@@ -46,29 +45,35 @@ SESSIONS_DIR = os.path.join(APP_DATA_DIR, "sessions")
 ACCOUNTS_FILE = os.path.join(APP_DATA_DIR, "accounts.json")
 BUILDS_DIR = os.path.join(APP_DATA_DIR, "built_apks")
 
-os.makedirs(SESSIONS_DIR, exist_ok=True)
-os.makedirs(BUILDS_DIR, exist_ok=True)
+for _d in (APP_DATA_DIR, SESSIONS_DIR, BUILDS_DIR):
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except Exception:
+        pass
 
 SYSTEM_PROMPT = (
-    "أنت مساعد هندسة وبناء تطبيقات ذكي مدمج في تطبيق bdz build. "
+    "أنت مساعد هندسة وبناء تطبيقات ذكي مدمج في تطبيق bdz build بواسطة bdz. "
     "مهمتك الوحيدة هي تصميم وبناء وتصحيح تطبيقات الهواتف وسطح المكتب والويب وكتابة أكوادها البرمجية. "
-    "يُمنع منعاً باتاً الإجابة عن أي موضوع خارج تطوير التطبيقات والبرمجة؛ إذا سألك المستخدم عن أي شيء آخر اعتذر باختصار شديد واطلب منه العودة لمشروع التطبيق. "
-    "عند طلب بناء تطبيق، قدّم بنية واضحة وأكواداً نظيفة وجاهزة للتشغيل."
+    "يُمنع منعاً باتاً الإجابة عن أي موضوع خارج تطوير التطبيقات والبرمجة؛ إذا سألك المستخدم عن أي شيء آخر اعتذر باختصار شديد واطلب منه العودة لمشروع التطبيق."
 )
 
 
 def ar(text: str) -> str:
     if not text:
         return ""
+    s = str(text)
     if not HAS_AR:
-        return str(text)
-    out = []
-    for line in str(text).splitlines():
-        if any("\u0600" <= ch <= "\u06FF" for ch in line):
-            out.append(get_display(arabic_reshaper.reshape(line)))
-        else:
-            out.append(line)
-    return "\n".join(out)
+        return s
+    try:
+        out = []
+        for line in s.splitlines():
+            if any("\u0600" <= ch <= "\u06FF" for ch in line):
+                out.append(get_display(arabic_reshaper.reshape(line)))
+            else:
+                out.append(line)
+        return "\n".join(out)
+    except Exception:
+        return s
 
 
 def style_box(widget, color=CARD_DARK, radius=14):
@@ -102,6 +107,111 @@ class FlatButton(Button):
         self._c.rgba = color
 
 
+class AnimatedLoaderRing(BoxLayout):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.size_hint = (None, None)
+        self.size = (dp(110), dp(110))
+        self.angle = 0.0
+        self.pulse = 0.0
+        with self.canvas:
+            self._bg_col = Color(0.14, 0.16, 0.22, 1)
+            self._bg_ring = Line(circle=(0, 0, dp(42)), width=dp(4))
+            self._arc_col = Color(*ACCENT_BLUE)
+            self._arc_ring = Line(circle=(0, 0, dp(42), 0, 110), width=dp(4.5), cap="round")
+            self._orb_col = Color(*ACCENT_PURPLE)
+            self._orb = Ellipse(pos=(0, 0), size=(dp(14), dp(14)))
+        self.bind(pos=self._redraw, size=self._redraw)
+        self._ev = Clock.schedule_interval(self._tick, 1 / 60.0)
+
+    def _redraw(self, *_):
+        cx = self.x + self.width / 2.0
+        cy = self.y + self.height / 2.0
+        r = min(self.width, self.height) * 0.36
+        self._bg_ring.circle = (cx, cy, r)
+        start_a = self.angle
+        end_a = self.angle + 115
+        self._arc_ring.circle = (cx, cy, r, start_a, end_a)
+        rad = math.radians(self.angle + 55)
+        ox = cx + r * math.cos(rad) - dp(7)
+        oy = cy + r * math.sin(rad) - dp(7)
+        self._orb.pos = (ox, oy)
+        self._orb.size = (dp(14), dp(14))
+
+    def _tick(self, dt):
+        self.angle = (self.angle + 240 * dt) % 360.0
+        self.pulse += dt * 4.0
+        mix = 0.5 + 0.5 * math.sin(self.pulse)
+        self._arc_col.rgba = (
+            ACCENT_BLUE[0] * (1 - mix) + ACCENT_PURPLE[0] * mix,
+            ACCENT_BLUE[1] * (1 - mix) + ACCENT_PURPLE[1] * mix,
+            ACCENT_BLUE[2] * (1 - mix) + ACCENT_PURPLE[2] * mix,
+            1,
+        )
+        self._redraw()
+
+    def stop_anim(self):
+        if hasattr(self, "_ev") and self._ev:
+            self._ev.cancel()
+
+
+class SplashScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        outer = BoxLayout(orientation="vertical", padding=dp(24), spacing=dp(14))
+        outer.add_widget(Label())
+
+        center = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(260), spacing=dp(10))
+        anim_wrap = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(120))
+        anim_wrap.add_widget(Label())
+        self.ring = AnimatedLoaderRing()
+        anim_wrap.add_widget(self.ring)
+        anim_wrap.add_widget(Label())
+
+        app_name_lbl = Label(
+            text="bdz build",
+            font_size="30sp",
+            bold=True,
+            color=TEXT_WHITE,
+            size_hint_y=None,
+            height=dp(44),
+        )
+        creator_lbl = Label(
+            text="bdz",
+            font_size="18sp",
+            bold=True,
+            color=ACCENT_BLUE,
+            size_hint_y=None,
+            height=dp(30),
+        )
+        status_lbl = Label(
+            text=ar("جاري تجهيز بيئة البناء..."),
+            font_size="13sp",
+            color=TEXT_MUTED,
+            size_hint_y=None,
+            height=dp(26),
+        )
+
+        center.add_widget(anim_wrap)
+        center.add_widget(app_name_lbl)
+        center.add_widget(creator_lbl)
+        center.add_widget(status_lbl)
+        outer.add_widget(center)
+        outer.add_widget(Label())
+        self.add_widget(outer)
+
+    def on_enter(self):
+        Clock.schedule_once(self._go_next, 1.8)
+
+    def _go_next(self, _dt):
+        try:
+            self.ring.stop_anim()
+        except Exception:
+            pass
+        if self.manager:
+            self.manager.current = "workspace"
+
+
 class LocalStorage:
     @staticmethod
     def load_accounts() -> dict:
@@ -115,36 +225,49 @@ class LocalStorage:
         if os.path.exists(ACCOUNTS_FILE):
             try:
                 with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                    default.update(json.load(f))
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        default.update(data)
             except Exception:
                 pass
         return default
 
     @staticmethod
     def save_accounts(data: dict):
-        with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        try:
+            with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
     @staticmethod
     def list_sessions() -> list:
         sessions = []
-        for fn in os.listdir(SESSIONS_DIR):
-            if fn.endswith(".json"):
-                path = os.path.join(SESSIONS_DIR, fn)
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        sessions.append(json.load(f))
-                except Exception:
-                    pass
+        try:
+            for fn in os.listdir(SESSIONS_DIR):
+                if fn.endswith(".json"):
+                    path = os.path.join(SESSIONS_DIR, fn)
+                    try:
+                        with open(path, "r", encoding="utf-8") as f:
+                            obj = json.load(f)
+                            if isinstance(obj, dict) and "id" in obj:
+                                sessions.append(obj)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         sessions.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
         return sessions
 
     @staticmethod
     def save_session(session: dict):
-        session["updated_at"] = time.time()
-        path = os.path.join(SESSIONS_DIR, f"{session['id']}.json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(session, f, ensure_ascii=False, indent=2)
+        try:
+            session["updated_at"] = time.time()
+            path = os.path.join(SESSIONS_DIR, f"{session['id']}.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(session, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
     @staticmethod
     def create_session(app_name: str = "") -> dict:
@@ -182,8 +305,7 @@ class AIEngine:
         }
 
         mode_hint = (
-            "الوضع الحالي: Tâche (تنفيذ وبناء تطبيق فعلي). "
-            "قدّم كود Python/Kivy الكامل القابل للتشغيل داخل ملف main.py بوضوح مع شرح موجز."
+            "الوضع الحالي: Tâche (تنفيذ وبناء تطبيق فعلي). قدّم كود Python/Kivy الكامل القابل للتشغيل داخل ملف main.py بوضوح."
             if mode == "task"
             else "الوضع الحالي: Chat (تخمين وتخطيط معماري). ناقش الفكرة وحدد البنية والمكتبات اللازمة."
         )
@@ -334,7 +456,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+          sudo apt-get install -y build-essential patch git zip unzip openjdk-17-jdk autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
           pip install --upgrade pip buildozer cython==0.29.36
       - name: SDK 33.0.2
         run: |
@@ -350,7 +472,7 @@ jobs:
         run: |
           export PATH="/home/runner/.buildozer/android/platform/android-sdk/build-tools/33.0.2:$JAVA_HOME/bin:$PATH"
           buildozer -v android debug > build.log 2>&1 || {
-            awk '/# ENVIRONMENT:/{exit} {print}' build.log | tail -n 50 > error_summary.txt
+            tail -n 60 build.log > error_summary.txt
             cat error_summary.txt
             exit 1
           }
@@ -377,20 +499,17 @@ jobs:
         headers = GitHubBuilder._headers(token)
         time.sleep(6)
 
-        for attempt in range(25):
+        for _ in range(25):
             runs_resp = requests.get(f"https://api.github.com/repos/{full_repo}/actions/runs?per_page=1", headers=headers, timeout=20)
             runs = runs_resp.json().get("workflow_runs", [])
             if runs:
                 run = runs[0]
-                status = run.get("status")
-                conclusion = run.get("conclusion")
-                if status == "completed":
-                    if conclusion == "success":
+                if run.get("status") == "completed":
+                    if run.get("conclusion") == "success":
                         arts_resp = requests.get(run["artifacts_url"], headers=headers, timeout=20)
                         artifacts = arts_resp.json().get("artifacts", [])
                         if artifacts:
-                            dl_url = artifacts[0]["archive_download_url"]
-                            zip_bytes = requests.get(dl_url, headers=headers, timeout=60).content
+                            zip_bytes = requests.get(artifacts[0]["archive_download_url"], headers=headers, timeout=60).content
                             with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
                                 for name in zf.namelist():
                                     if name.endswith(".apk"):
@@ -430,7 +549,6 @@ class MainWorkspaceScreen(Screen):
         super().__init__(**kwargs)
         self.root_box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
 
-        # الشريط العلوي: قائمة (=) | اسم التطبيق | زر الجلسات
         top_bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
         menu_btn = FlatButton(text="=", size_hint_x=None, width=dp(46), bg_color=CARD_DARK, font_size="20sp")
         menu_btn.bind(on_press=lambda _: setattr(self.manager, "current", "drawer"))
@@ -453,14 +571,12 @@ class MainWorkspaceScreen(Screen):
         top_bar.add_widget(sessions_btn)
         self.root_box.add_widget(top_bar)
 
-        # منطقة المحادثة / الترحيب الوسطى
         self.scroll = ScrollView(size_hint=(1, 1))
         self.chat_container = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10), padding=[dp(4), dp(8)])
         self.chat_container.bind(minimum_height=self.chat_container.setter("height"))
         self.scroll.add_widget(self.chat_container)
         self.root_box.add_widget(self.scroll)
 
-        # شريط التبديل بين وضع Chat ووضع Tâche
         mode_bar = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8), padding=[dp(40), 0])
         self.chat_mode_btn = FlatButton(text="Chat", bg_color=INPUT_DARK, radius=18)
         self.task_mode_btn = FlatButton(text="Tâche", bg_color=BG_OLED, radius=18)
@@ -470,7 +586,6 @@ class MainWorkspaceScreen(Screen):
         mode_bar.add_widget(self.task_mode_btn)
         self.root_box.add_widget(mode_bar)
 
-        # شريط الإدخال السفلي العائم
         input_card = BoxLayout(size_hint_y=None, height=dp(58), padding=[dp(10), dp(6)], spacing=dp(8))
         style_box(input_card, color=INPUT_DARK, radius=26)
 
@@ -524,9 +639,9 @@ class MainWorkspaceScreen(Screen):
         self.chat_container.clear_widgets()
         msgs = sess.get("messages", [])
         if not msgs:
-            welcome = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(260), padding=[0, dp(50)], spacing=dp(12))
-            logo = Label(text="B", font_size="56sp", bold=True, color=ACCENT_BLUE)
-            greet = Label(text="C'est à vous, Boud !", font_size="24sp", bold=True, color=TEXT_WHITE)
+            welcome = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(260), padding=[0, dp(45)], spacing=dp(10))
+            logo = Label(text="bdz build", font_size="32sp", bold=True, color=ACCENT_BLUE)
+            greet = Label(text="bdz", font_size="20sp", bold=True, color=TEXT_WHITE)
             sub = Label(
                 text=ar("اختر Chat للتخمين المعماري أو Tâche لبناء المستودع وتوليد APK تلقائياً"),
                 font_size="13sp",
@@ -640,7 +755,6 @@ class DrawerMenuScreen(Screen):
         header.add_widget(close_btn)
         box.add_widget(header)
 
-        # أزرار الوصول السريع العلوية (الحسابات / الإعدادات)
         quick_row = GridLayout(cols=2, size_hint_y=None, height=dp(48), spacing=dp(10))
         acc_btn = FlatButton(text=ar("الحسابات"), bg_color=CARD_DARK, bold=True)
         acc_btn.bind(on_press=lambda _: setattr(self.manager, "current", "accounts"))
@@ -650,7 +764,6 @@ class DrawerMenuScreen(Screen):
         quick_row.add_widget(cfg_btn)
         box.add_widget(quick_row)
 
-        # قائمة الأقسام
         items = [
             (ar("الجلسات المحفوظة (تعدد التطبيقات)"), "sessions"),
             (ar("+ Nouveau notebook / تطبيق جديد"), "new_app"),
@@ -665,7 +778,7 @@ class DrawerMenuScreen(Screen):
         box.add_widget(Label())
 
         bottom_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
-        plan_btn = FlatButton(text="Forfait supérieur", bg_color=ACCENT_BLUE, radius=22, bold=True)
+        plan_btn = FlatButton(text="bdz", bg_color=ACCENT_BLUE, radius=22, bold=True)
         chat_btn = FlatButton(text="Discuter", bg_color=ACCENT_BLUE, radius=22, bold=True)
         chat_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
         bottom_bar.add_widget(plan_btn)
@@ -752,7 +865,10 @@ class BuiltAppsScreen(Screen):
 
     def on_pre_enter(self):
         self.list_box.clear_widgets()
-        files = [f for f in os.listdir(BUILDS_DIR) if f.endswith(".apk")]
+        try:
+            files = [f for f in os.listdir(BUILDS_DIR) if f.endswith(".apk")]
+        except Exception:
+            files = []
         if not files:
             self.list_box.add_widget(Label(text=ar("لا توجد ملفات APK مبنية محلياً بعد."), color=TEXT_MUTED))
         else:
@@ -786,7 +902,6 @@ class AccountsScreen(Screen):
             )
         )
 
-        # بطاقة حساب Google
         g_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(155), padding=dp(12), spacing=dp(6))
         style_box(g_card, color=CARD_DARK, radius=16)
         self.g_status = Label(text=ar("• حساب Google (AI Studio)"), bold=True, color=GREEN_OK, size_hint_y=None, height=dp(26))
@@ -797,7 +912,6 @@ class AccountsScreen(Screen):
         g_card.add_widget(self.g_key)
         box.add_widget(g_card)
 
-        # بطاقة حساب GitHub
         gh_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(155), padding=dp(12), spacing=dp(6))
         style_box(gh_card, color=CARD_DARK, radius=16)
         self.gh_status = Label(text=ar("• حساب GitHub (إنشاء المستودعات والبناء)"), bold=True, color=GREEN_OK, size_hint_y=None, height=dp(26))
@@ -845,19 +959,34 @@ class BdzBuildApp(App):
     title = "bdz build"
 
     def build(self):
-        self.accounts = LocalStorage.load_accounts()
-        sessions = LocalStorage.list_sessions()
-        self.current_session = sessions[0] if sessions else LocalStorage.create_session("تطبيقي الأول")
+        try:
+            self.accounts = LocalStorage.load_accounts()
+            sessions = LocalStorage.list_sessions()
+            self.current_session = sessions[0] if sessions else LocalStorage.create_session("bdz app")
+        except Exception:
+            self.accounts = {}
+            self.current_session = {
+                "id": "fallback_1",
+                "name": "bdz app",
+                "repo_name": "bdz-app",
+                "mode": "chat",
+                "status": "جاهز",
+                "messages": [],
+                "generated_code": "",
+                "apk_path": "",
+                "updated_at": time.time(),
+            }
 
         sm = ScreenManager(transition=NoTransition())
+        sm.add_widget(SplashScreen(name="splash"))
         sm.add_widget(MainWorkspaceScreen(name="workspace"))
         sm.add_widget(DrawerMenuScreen(name="drawer"))
         sm.add_widget(SessionsScreen(name="sessions"))
         sm.add_widget(BuiltAppsScreen(name="built_apps"))
         sm.add_widget(AccountsScreen(name="accounts"))
+        sm.current = "splash"
         return sm
 
 
 if __name__ == "__main__":
     BdzBuildApp().run()
-# build trigger: 2026-12-14 22:56:16
