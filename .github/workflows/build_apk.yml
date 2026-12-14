@@ -29,6 +29,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            patch \
             git \
             zip \
             unzip \
@@ -74,8 +75,8 @@ jobs:
           export ACLOCAL_PATH="/usr/share/aclocal"
 
           buildozer -v android debug > build.log 2>&1 || {
-            echo "================ CAUSE BEFORE ENVIRONMENT ================"
-            awk '/# ENVIRONMENT:/{exit} {print}' build.log | tail -n 50
+            echo "================ SDL PATCH / CAUSE ================"
+            grep -n -C 15 "SDLActivity.java.patch\|patch:" build.log | tail -n 50
             exit 1
           }
 
