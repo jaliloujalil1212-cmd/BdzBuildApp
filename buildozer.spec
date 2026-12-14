@@ -1,10 +1,10 @@
 [app]
-title = Bdz Build App
+title = bdz build
 package.name = bdzbuildapp
 package.domain = org.bdz
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json
-version = 1.0
+version = 2.0
 requirements = python3,kivy,requests,arabic-reshaper,python-bidi
 orientation = portrait
 fullscreen = 0

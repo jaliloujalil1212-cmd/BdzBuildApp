@@ -1,279 +1,861 @@
 import json
 import os
+import re
+import threading
+import time
+import base64
+import zipfile
+import io
 import requests
+
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
+from kivy.graphics import Color, RoundedRectangle
+from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.screenmanager import Screen, ScreenManager, NoTransition
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
 try:
     import arabic_reshaper
     from bidi.algorithm import get_display
-    HAS_ARABIC_SUPPORT = True
+    HAS_AR = True
 except ImportError:
-    HAS_ARABIC_SUPPORT = False
+    HAS_AR = False
 
-SESSION_FILE = "user_session.json"
-DEFAULT_REPO = "jaliloujalil1212-cmd/BdzBuildApp"
-DEFAULT_WORKFLOW = "build_apk.yml"
-DEFAULT_MODEL = "gemini-2.5-flash"
+# ألوان الواجهة الداكنة OLED Dark المستوحاة من التصميم
+BG_OLED = (0.02, 0.02, 0.03, 1)
+CARD_DARK = (0.08, 0.09, 0.11, 1)
+INPUT_DARK = (0.11, 0.12, 0.15, 1)
+ACCENT_BLUE = (0.18, 0.42, 0.92, 1)
+ACCENT_PURPLE = (0.48, 0.28, 0.92, 1)
+GREEN_OK = (0.16, 0.78, 0.42, 1)
+TEXT_WHITE = (0.96, 0.97, 0.99, 1)
+TEXT_MUTED = (0.62, 0.65, 0.72, 1)
 
-SYSTEM_INSTRUCTION = (
-    "أنت مساعد ذكي مخصص حصراً لمهام بناء التطبيقات وهندسة البرمجيات وتوليد APKs عبر Termux و GitHub و Google AI Studio. "
-    "ارفض أي طلب خارج نطاق بناء التطبيقات باختصار وتأدب. "
-    "أجب بإيجاز على المتطلبات الأساسية، وقدم تفصيلاً معمارياً واضحاً ومنظماً، والتزم بدقة بالمكتبات والأدوات المناسبة لكل فئة."
+Window.clearcolor = BG_OLED
+
+APP_DATA_DIR = os.path.join(os.path.expanduser("~"), ".bdz_build_local")
+SESSIONS_DIR = os.path.join(APP_DATA_DIR, "sessions")
+ACCOUNTS_FILE = os.path.join(APP_DATA_DIR, "accounts.json")
+BUILDS_DIR = os.path.join(APP_DATA_DIR, "built_apks")
+
+os.makedirs(SESSIONS_DIR, exist_ok=True)
+os.makedirs(BUILDS_DIR, exist_ok=True)
+
+SYSTEM_PROMPT = (
+    "أنت مساعد هندسة وبناء تطبيقات ذكي مدمج في تطبيق bdz build. "
+    "مهمتك الوحيدة هي تصميم وبناء وتصحيح تطبيقات الهواتف وسطح المكتب والويب وكتابة أكوادها البرمجية. "
+    "يُمنع منعاً باتاً الإجابة عن أي موضوع خارج تطوير التطبيقات والبرمجة؛ إذا سألك المستخدم عن أي شيء آخر اعتذر باختصار شديد واطلب منه العودة لمشروع التطبيق. "
+    "عند طلب بناء تطبيق، قدّم بنية واضحة وأكواداً نظيفة وجاهزة للتشغيل."
 )
 
 
 def ar(text: str) -> str:
     if not text:
         return ""
-    if not HAS_ARABIC_SUPPORT:
-        return text
-    lines = []
+    if not HAS_AR:
+        return str(text)
+    out = []
     for line in str(text).splitlines():
-        has_ar = any("\u0600" <= ch <= "\u06FF" for ch in line)
-        if has_ar:
-            reshaped = arabic_reshaper.reshape(line)
-            lines.append(get_display(reshaped))
+        if any("\u0600" <= ch <= "\u06FF" for ch in line):
+            out.append(get_display(arabic_reshaper.reshape(line)))
         else:
-            lines.append(line)
-    return "\n".join(lines)
+            out.append(line)
+    return "\n".join(out)
 
 
-def load_session() -> dict:
-    data = {
-        "gemini_api_key": "",
-        "github_token": "",
-        "repo": DEFAULT_REPO,
-        "workflow": DEFAULT_WORKFLOW,
-        "model": DEFAULT_MODEL,
-        "last_prompt": "",
-    }
-    if os.path.exists(SESSION_FILE):
-        try:
-            with open(SESSION_FILE, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-                if isinstance(saved, dict):
-                    data.update(saved)
-        except Exception:
-            pass
-    return data
+def style_box(widget, color=CARD_DARK, radius=14):
+    with widget.canvas.before:
+        Color(*color)
+        rect = RoundedRectangle(pos=widget.pos, size=widget.size, radius=[dp(radius)])
+    widget.bind(
+        pos=lambda inst, val: setattr(rect, "pos", val),
+        size=lambda inst, val: setattr(rect, "size", val),
+    )
 
 
-def save_session(data: dict) -> None:
-    with open(SESSION_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-
-def ask_gemini_app_architect(api_key: str, model: str, user_prompt: str) -> str:
-    if not api_key.strip():
-        return "يرجى إدخال مفتاح Google AI Studio (Gemini API Key) وحفظ الجلسة أولاً."
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model.strip()}:generateContent"
-    headers = {
-        "x-goog-api-key": api_key.strip(),
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "system_instruction": {
-            "parts": [{"text": SYSTEM_INSTRUCTION}]
-        },
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": user_prompt.strip()}],
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.2,
-        },
-    }
-
-    resp = requests.post(url, headers=headers, json=payload, timeout=45)
-    resp.raise_for_status()
-    body = resp.json()
-
-    candidates = body.get("candidates", [])
-    if not candidates:
-        return "لم يتم استلام رد نصي من النموذج."
-
-    parts = candidates[0].get("content", {}).get("parts", [])
-    texts = [p.get("text", "") for p in parts if p.get("text")]
-    return "\n".join(texts).strip() or "الرد فارغ."
-
-
-def trigger_github_workflow(token: str, repo: str, workflow: str, ref: str = "main") -> str:
-    if not token.strip():
-        return "يرجى إدخال GitHub Token وحفظ الجلسة لتشغيل Workflow."
-
-    url = f"https://api.github.com/repos/{repo.strip()}/actions/workflows/{workflow.strip()}/dispatches"
-    headers = {
-        "Authorization": f"Bearer {token.strip()}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    payload = {"ref": ref}
-
-    resp = requests.post(url, headers=headers, json=payload, timeout=30)
-    if resp.status_code in (201, 204):
-        return f"تم إرسال طلب تشغيل البناء بنجاح على {repo} ({workflow})."
-    return f"تعذر تشغيل Workflow (رمز {resp.status_code}): {resp.text}"
-
-
-class BdzBuildRoot(BoxLayout):
-    def __init__(self, **kwargs):
-        super().__init__(orientation="vertical", padding=10, spacing=8, **kwargs)
-        self.session = load_session()
-
-        title_lbl = Label(
-            text=ar("Bdz Build App — معمارية البناء والربط"),
-            size_hint_y=None,
-            height=38,
-            bold=True,
-        )
-        self.add_widget(title_lbl)
-
-        self.gemini_input = TextInput(
-            text=self.session.get("gemini_api_key", ""),
-            hint_text="Gemini API Key",
-            password=True,
-            multiline=False,
-            size_hint_y=None,
-            height=42,
-        )
-        self.add_widget(self.gemini_input)
-
-        self.gh_token_input = TextInput(
-            text=self.session.get("github_token", ""),
-            hint_text="GitHub Token (workflow dispatch)",
-            password=True,
-            multiline=False,
-            size_hint_y=None,
-            height=42,
-        )
-        self.add_widget(self.gh_token_input)
-
-        self.repo_input = TextInput(
-            text=self.session.get("repo", DEFAULT_REPO),
-            hint_text="owner/repo",
-            multiline=False,
-            size_hint_y=None,
-            height=42,
-        )
-        self.add_widget(self.repo_input)
-
-        self.prompt_input = TextInput(
-            text=self.session.get("last_prompt", ""),
-            hint_text=ar("اكتب متطلب بناء التطبيق هنا..."),
-            multiline=True,
-            size_hint_y=None,
-            height=95,
-        )
-        self.add_widget(self.prompt_input)
-
-        btns_row = BoxLayout(size_hint_y=None, height=44, spacing=6)
-
-        save_btn = Button(text=ar("حفظ الجلسة"))
-        save_btn.bind(on_press=self.on_save_session)
-        btns_row.add_widget(save_btn)
-
-        plan_btn = Button(text=ar("توليد المعمارية"))
-        plan_btn.bind(on_press=self.on_generate_plan)
-        btns_row.add_widget(plan_btn)
-
-        build_btn = Button(text=ar("تشغيل بناء APK"))
-        build_btn.bind(on_press=self.on_trigger_build)
-        btns_row.add_widget(build_btn)
-
-        self.add_widget(btns_row)
-
-        self.output_label = Label(
-            text=ar("جاهز. احفظ الجلسة ثم اطلب معمارية التطبيق أو شغّل بناء APK."),
-            size_hint_y=None,
-            halign="right",
-            valign="top",
-            text_size=(Window.width - 28, None),
-        )
-        self.output_label.bind(
-            texture_size=lambda inst, val: setattr(inst, "height", max(val[1] + 20, 140))
-        )
-        Window.bind(
-            width=lambda win, w: setattr(self.output_label, "text_size", (w - 28, None))
+class FlatButton(Button):
+    def __init__(self, bg_color=CARD_DARK, radius=12, **kwargs):
+        super().__init__(**kwargs)
+        self.background_normal = ""
+        self.background_down = ""
+        self.background_color = (0, 0, 0, 0)
+        self.color = kwargs.get("color", TEXT_WHITE)
+        self.bg_color = bg_color
+        self.radius = radius
+        with self.canvas.before:
+            self._c = Color(*self.bg_color)
+            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(self.radius)])
+        self.bind(
+            pos=lambda inst, val: setattr(self._r, "pos", val),
+            size=lambda inst, val: setattr(self._r, "size", val),
         )
 
-        scroll = ScrollView(size_hint=(1, 1))
-        scroll.add_widget(self.output_label)
-        self.add_widget(scroll)
+    def set_bg(self, color):
+        self._c.rgba = color
 
-    def _collect_session(self) -> dict:
-        return {
-            "gemini_api_key": self.gemini_input.text.strip(),
-            "github_token": self.gh_token_input.text.strip(),
-            "repo": self.repo_input.text.strip() or DEFAULT_REPO,
-            "workflow": self.session.get("workflow", DEFAULT_WORKFLOW),
-            "model": self.session.get("model", DEFAULT_MODEL),
-            "last_prompt": self.prompt_input.text.strip(),
+
+class LocalStorage:
+    @staticmethod
+    def load_accounts() -> dict:
+        default = {
+            "google_email": "",
+            "gemini_api_key": "",
+            "gemini_model": "gemini-2.5-flash",
+            "github_username": "",
+            "github_token": "",
+        }
+        if os.path.exists(ACCOUNTS_FILE):
+            try:
+                with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
+                    default.update(json.load(f))
+            except Exception:
+                pass
+        return default
+
+    @staticmethod
+    def save_accounts(data: dict):
+        with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def list_sessions() -> list:
+        sessions = []
+        for fn in os.listdir(SESSIONS_DIR):
+            if fn.endswith(".json"):
+                path = os.path.join(SESSIONS_DIR, fn)
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        sessions.append(json.load(f))
+                except Exception:
+                    pass
+        sessions.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
+        return sessions
+
+    @staticmethod
+    def save_session(session: dict):
+        session["updated_at"] = time.time()
+        path = os.path.join(SESSIONS_DIR, f"{session['id']}.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(session, f, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def create_session(app_name: str = "") -> dict:
+        sid = f"app_{int(time.time() * 1000)}"
+        clean_slug = re.sub(r"[^a-zA-Z0-9_-]", "-", app_name.strip()).strip("-").lower()
+        if not clean_slug:
+            clean_slug = f"bdz-app-{int(time.time()) % 100000}"
+        sess = {
+            "id": sid,
+            "name": app_name.strip() or f"تطبيق جديد ({clean_slug})",
+            "repo_name": clean_slug,
+            "mode": "chat",
+            "status": "جاهز للعمل",
+            "messages": [],
+            "generated_code": "",
+            "apk_path": "",
+            "updated_at": time.time(),
+        }
+        LocalStorage.save_session(sess)
+        return sess
+
+
+class AIEngine:
+    @staticmethod
+    def think_and_generate(accounts: dict, history: list, user_text: str, mode: str) -> str:
+        api_key = accounts.get("gemini_api_key", "").strip()
+        model = accounts.get("gemini_model", "gemini-2.5-flash").strip()
+        if not api_key:
+            return "تنبيه: يرجى ربط حساب Google (Gemini API Key) من قائمة الحسابات أولاً."
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
         }
 
-    def _set_output(self, text: str) -> None:
-        self.output_label.text = ar(text)
+        mode_hint = (
+            "الوضع الحالي: Tâche (تنفيذ وبناء تطبيق فعلي). "
+            "قدّم كود Python/Kivy الكامل القابل للتشغيل داخل ملف main.py بوضوح مع شرح موجز."
+            if mode == "task"
+            else "الوضع الحالي: Chat (تخمين وتخطيط معماري). ناقش الفكرة وحدد البنية والمكتبات اللازمة."
+        )
 
-    def on_save_session(self, _instance) -> None:
-        self.session = self._collect_session()
-        save_session(self.session)
-        self._set_output(f"تم حفظ الجلسة محلياً في {SESSION_FILE}.")
+        contents = []
+        for msg in history[-8:]:
+            role = "user" if msg["role"] == "user" else "model"
+            contents.append({"role": role, "parts": [{"text": msg["text"]}]})
+        contents.append({"role": "user", "parts": [{"text": f"{mode_hint}\n\nطلب المستخدم:\n{user_text}"}]})
 
-    def on_generate_plan(self, _instance) -> None:
-        self.session = self._collect_session()
-        save_session(self.session)
-        prompt = self.session.get("last_prompt", "")
-        if not prompt:
-            self._set_output("اكتب وصف التطبيق المطلوب بناؤه أولاً.")
+        payload = {
+            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": contents,
+            "generationConfig": {"temperature": 0.25},
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=60)
+        resp.raise_for_status()
+        data = resp.json()
+        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        return "\n".join(p.get("text", "") for p in parts).strip() or "لم يرد رد من الذكاء الاصطناعي."
+
+    @staticmethod
+    def auto_fix_code(accounts: dict, broken_code: str, error_log: str) -> str:
+        api_key = accounts.get("gemini_api_key", "").strip()
+        model = accounts.get("gemini_model", "gemini-2.5-flash").strip()
+        if not api_key:
+            return broken_code
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+        prompt = (
+            "فشل بناء التطبيق البرمجي على GitHub Actions. "
+            "أعد كتابة ملف main.py كاملاً بعد إصلاح الخطأ البرمجي دون أي نص إضافي خارج الكود:\n\n"
+            f"--- سجل الخطأ ---\n{error_log[-2500:]}\n\n"
+            f"--- الكود السابق ---\n{broken_code}"
+        )
+        payload = {
+            "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1},
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=60)
+        resp.raise_for_status()
+        raw = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+        match = re.search(r"```(?:python)?\n(.*?)```", raw, re.DOTALL)
+        return match.group(1).strip() if match else raw.strip()
+
+
+class GitHubBuilder:
+    @staticmethod
+    def _headers(token: str) -> dict:
+        return {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+    @staticmethod
+    def ensure_repo(token: str, username: str, repo_name: str, description: str) -> str:
+        headers = GitHubBuilder._headers(token)
+        check = requests.get(f"https://api.github.com/repos/{username}/{repo_name}", headers=headers, timeout=20)
+        if check.status_code == 200:
+            return f"{username}/{repo_name}"
+
+        create = requests.post(
+            "https://api.github.com/user/repos",
+            headers=headers,
+            json={"name": repo_name, "description": description, "private": False, "auto_init": True},
+            timeout=25,
+        )
+        create.raise_for_status()
+        time.sleep(2)
+        return f"{username}/{repo_name}"
+
+    @staticmethod
+    def upload_file(token: str, full_repo: str, path: str, content_str: str, message: str):
+        headers = GitHubBuilder._headers(token)
+        url = f"https://api.github.com/repos/{full_repo}/contents/{path}"
+        sha = None
+        existing = requests.get(url, headers=headers, timeout=20)
+        if existing.status_code == 200:
+            sha = existing.json().get("sha")
+
+        payload = {
+            "message": message,
+            "content": base64.b64encode(content_str.encode("utf-8")).decode("ascii"),
+        }
+        if sha:
+            payload["sha"] = sha
+
+        put = requests.put(url, headers=headers, json=payload, timeout=25)
+        put.raise_for_status()
+
+    @staticmethod
+    def push_project_and_build(accounts: dict, session: dict, main_code: str, log_cb):
+        token = accounts.get("github_token", "").strip()
+        username = accounts.get("github_username", "").strip()
+        if not token or not username:
+            log_cb("خطأ: حساب GitHub غير مرتبط. اربط الحساب أولاً من قائمة الحسابات.")
             return
 
-        self._set_output("جاري توليد المعمارية عبر Google AI Studio...")
-        Clock.schedule_once(lambda dt: self._run_gemini(prompt), 0.05)
+        repo_name = session["repo_name"]
+        log_cb(f"1/4 إنشاء/تجهيز المستودع المستقل: {username}/{repo_name} ...")
+        full_repo = GitHubBuilder.ensure_repo(token, username, repo_name, f"Generated by bdz build: {session['name']}")
 
-    def _run_gemini(self, prompt: str) -> None:
-        try:
-            reply = ask_gemini_app_architect(
-                api_key=self.session.get("gemini_api_key", ""),
-                model=self.session.get("model", DEFAULT_MODEL),
-                user_prompt=prompt,
+        spec_content = f"""[app]
+title = {session['name']}
+package.name = {re.sub(r'[^a-z0-9]', '', repo_name.lower()) or 'bdzgeneratedapp'}
+package.domain = org.bdz
+source.dir = .
+source.include_exts = py,png,jpg,kv,atlas,json
+version = 1.0
+requirements = python3,kivy,requests,arabic-reshaper,python-bidi
+orientation = portrait
+fullscreen = 0
+android.permissions = INTERNET,WRITE_EXTERNAL_STORAGE,READ_EXTERNAL_STORAGE
+android.api = 33
+android.minapi = 21
+android.ndk = 25b
+android.build_tools_version = 33.0.2
+android.archs = arm64-v8a
+android.accept_sdk_license = True
+
+[buildozer]
+log_level = 2
+warn_on_root = 1
+"""
+
+        workflow_content = """name: Build App APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      ANDROID_HOME: /home/runner/.buildozer/android/platform/android-sdk
+      ANDROID_SDK_ROOT: /home/runner/.buildozer/android/platform/android-sdk
+      JAVA_HOME: /usr/lib/jvm/temurin-17-jdk-amd64
+      ACLOCAL_PATH: /usr/share/aclocal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git zip unzip openjdk-17-jdk autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+          pip install --upgrade pip buildozer cython==0.29.36
+      - name: SDK 33.0.2
+        run: |
+          set -e
+          SDK_DIR="/home/runner/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_DIR/cmdline-tools"
+          curl -fSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
+          unzip -q /tmp/cmdtools.zip -d "$SDK_DIR/cmdline-tools"
+          mv "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+          (yes || true) | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+      - name: Build APK
+        run: |
+          export PATH="/home/runner/.buildozer/android/platform/android-sdk/build-tools/33.0.2:$JAVA_HOME/bin:$PATH"
+          buildozer -v android debug > build.log 2>&1 || {
+            awk '/# ENVIRONMENT:/{exit} {print}' build.log | tail -n 50 > error_summary.txt
+            cat error_summary.txt
+            exit 1
+          }
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-apk
+          path: bin/*.apk
+      - name: Upload Error Log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-error
+          path: error_summary.txt
+"""
+
+        log_cb("2/4 رفع ملفات التطبيق البرمجية وإعدادات البناء...")
+        GitHubBuilder.upload_file(token, full_repo, "main.py", main_code, "Upload main.py from bdz build")
+        GitHubBuilder.upload_file(token, full_repo, "buildozer.spec", spec_content, "Upload buildozer.spec")
+        GitHubBuilder.upload_file(token, full_repo, ".github/workflows/build.yml", workflow_content, "Configure CI workflow")
+
+        log_cb("3/4 تم إطلاق البناء السحابي على GitHub Actions. جاري المتابعة...")
+        headers = GitHubBuilder._headers(token)
+        time.sleep(6)
+
+        for attempt in range(25):
+            runs_resp = requests.get(f"https://api.github.com/repos/{full_repo}/actions/runs?per_page=1", headers=headers, timeout=20)
+            runs = runs_resp.json().get("workflow_runs", [])
+            if runs:
+                run = runs[0]
+                status = run.get("status")
+                conclusion = run.get("conclusion")
+                if status == "completed":
+                    if conclusion == "success":
+                        arts_resp = requests.get(run["artifacts_url"], headers=headers, timeout=20)
+                        artifacts = arts_resp.json().get("artifacts", [])
+                        if artifacts:
+                            dl_url = artifacts[0]["archive_download_url"]
+                            zip_bytes = requests.get(dl_url, headers=headers, timeout=60).content
+                            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                                for name in zf.namelist():
+                                    if name.endswith(".apk"):
+                                        out_apk = os.path.join(BUILDS_DIR, f"{repo_name}.apk")
+                                        with open(out_apk, "wb") as out_f:
+                                            out_f.write(zf.read(name))
+                                        session["apk_path"] = out_apk
+                                        session["status"] = "تم البناء بنجاح (APK جاهز)"
+                                        LocalStorage.save_session(session)
+                                        log_cb(f"4/4 اكتمل البناء! تم حفظ التطبيق محلياً في:\n{out_apk}")
+                                        return
+                        log_cb("اكتمل البناء بنجاح على GitHub.")
+                        return
+                    else:
+                        log_cb("حدث خطأ أثناء البناء! جاري استخراج سجل الخطأ للتصحيح التلقائي...")
+                        arts_resp = requests.get(run["artifacts_url"], headers=headers, timeout=20)
+                        err_text = "Build failed on GitHub Actions."
+                        for art in arts_resp.json().get("artifacts", []):
+                            if art["name"] == "build-error":
+                                zdata = requests.get(art["archive_download_url"], headers=headers, timeout=30).content
+                                with zipfile.ZipFile(io.BytesIO(zdata)) as zf:
+                                    err_text = zf.read(zf.namelist()[0]).decode("utf-8", errors="ignore")
+                        fixed_code = AIEngine.auto_fix_code(accounts, main_code, err_text)
+                        session["generated_code"] = fixed_code
+                        session["status"] = "تم توليد تصحيح تلقائي"
+                        LocalStorage.save_session(session)
+                        GitHubBuilder.upload_file(token, full_repo, "main.py", fixed_code, "Auto-fix code via bdz build")
+                        log_cb("تم تصحيح الكود تلقائياً وإعادة رفعه لتشغيل بناء جديد!")
+                        return
+            time.sleep(20)
+
+        log_cb("البناء لا يزال قيد التنفيذ في السحابة، يمكنك متابعته من تبويب العمليات.")
+
+
+class MainWorkspaceScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.root_box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+
+        # الشريط العلوي: قائمة (=) | اسم التطبيق | زر الجلسات
+        top_bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
+        menu_btn = FlatButton(text="=", size_hint_x=None, width=dp(46), bg_color=CARD_DARK, font_size="20sp")
+        menu_btn.bind(on_press=lambda _: setattr(self.manager, "current", "drawer"))
+
+        self.title_btn = FlatButton(text="bdz build  v", bg_color=BG_OLED, font_size="17sp", bold=True)
+        self.title_btn.bind(on_press=lambda _: setattr(self.manager, "current", "sessions"))
+
+        sessions_btn = FlatButton(
+            text=ar("الجلسات"),
+            size_hint_x=None,
+            width=dp(92),
+            bg_color=ACCENT_BLUE,
+            font_size="14sp",
+            bold=True,
+        )
+        sessions_btn.bind(on_press=lambda _: setattr(self.manager, "current", "sessions"))
+
+        top_bar.add_widget(menu_btn)
+        top_bar.add_widget(self.title_btn)
+        top_bar.add_widget(sessions_btn)
+        self.root_box.add_widget(top_bar)
+
+        # منطقة المحادثة / الترحيب الوسطى
+        self.scroll = ScrollView(size_hint=(1, 1))
+        self.chat_container = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10), padding=[dp(4), dp(8)])
+        self.chat_container.bind(minimum_height=self.chat_container.setter("height"))
+        self.scroll.add_widget(self.chat_container)
+        self.root_box.add_widget(self.scroll)
+
+        # شريط التبديل بين وضع Chat ووضع Tâche
+        mode_bar = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8), padding=[dp(40), 0])
+        self.chat_mode_btn = FlatButton(text="Chat", bg_color=INPUT_DARK, radius=18)
+        self.task_mode_btn = FlatButton(text="Tâche", bg_color=BG_OLED, radius=18)
+        self.chat_mode_btn.bind(on_press=lambda _: self.switch_mode("chat"))
+        self.task_mode_btn.bind(on_press=lambda _: self.switch_mode("task"))
+        mode_bar.add_widget(self.chat_mode_btn)
+        mode_bar.add_widget(self.task_mode_btn)
+        self.root_box.add_widget(mode_bar)
+
+        # شريط الإدخال السفلي العائم
+        input_card = BoxLayout(size_hint_y=None, height=dp(58), padding=[dp(10), dp(6)], spacing=dp(8))
+        style_box(input_card, color=INPUT_DARK, radius=26)
+
+        new_sess_btn = FlatButton(text="+", size_hint_x=None, width=dp(38), bg_color=CARD_DARK, radius=19, font_size="20sp")
+        new_sess_btn.bind(on_press=self.create_new_app_session)
+
+        self.prompt_input = TextInput(
+            hint_text=ar("صف التطبيق الذي تريد بناءه..."),
+            background_color=(0, 0, 0, 0),
+            foreground_color=TEXT_WHITE,
+            hint_text_color=TEXT_MUTED,
+            cursor_color=ACCENT_BLUE,
+            multiline=False,
+            font_size="15sp",
+        )
+        self.prompt_input.bind(on_text_validate=self.on_send)
+
+        send_btn = FlatButton(text=ar("إرسال"), size_hint_x=None, width=dp(72), bg_color=ACCENT_BLUE, radius=18, bold=True)
+        send_btn.bind(on_press=self.on_send)
+
+        input_card.add_widget(new_sess_btn)
+        input_card.add_widget(self.prompt_input)
+        input_card.add_widget(send_btn)
+        self.root_box.add_widget(input_card)
+
+        self.add_widget(self.root_box)
+
+    def on_pre_enter(self):
+        self.refresh_ui()
+
+    def switch_mode(self, mode: str):
+        app = App.get_running_app()
+        app.current_session["mode"] = mode
+        LocalStorage.save_session(app.current_session)
+        self.chat_mode_btn.set_bg(INPUT_DARK if mode == "chat" else BG_OLED)
+        self.task_mode_btn.set_bg(ACCENT_PURPLE if mode == "task" else BG_OLED)
+
+    def create_new_app_session(self, _instance):
+        app = App.get_running_app()
+        app.current_session = LocalStorage.create_session()
+        self.refresh_ui()
+
+    def refresh_ui(self):
+        app = App.get_running_app()
+        sess = app.current_session
+        self.title_btn.text = ar(f"bdz build • {sess['name'][:18]}")
+        mode = sess.get("mode", "chat")
+        self.chat_mode_btn.set_bg(INPUT_DARK if mode == "chat" else BG_OLED)
+        self.task_mode_btn.set_bg(ACCENT_PURPLE if mode == "task" else BG_OLED)
+
+        self.chat_container.clear_widgets()
+        msgs = sess.get("messages", [])
+        if not msgs:
+            welcome = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(260), padding=[0, dp(50)], spacing=dp(12))
+            logo = Label(text="B", font_size="56sp", bold=True, color=ACCENT_BLUE)
+            greet = Label(text="C'est à vous, Boud !", font_size="24sp", bold=True, color=TEXT_WHITE)
+            sub = Label(
+                text=ar("اختر Chat للتخمين المعماري أو Tâche لبناء المستودع وتوليد APK تلقائياً"),
+                font_size="13sp",
+                color=TEXT_MUTED,
             )
-            self._set_output(reply)
-        except Exception as exc:
-            self._set_output(f"خطأ أثناء الاتصال بـ Gemini:\n{exc}")
+            welcome.add_widget(logo)
+            welcome.add_widget(greet)
+            welcome.add_widget(sub)
+            self.chat_container.add_widget(welcome)
+        else:
+            for m in msgs:
+                bubble = BoxLayout(orientation="vertical", size_hint_y=None, padding=dp(12))
+                is_user = m["role"] == "user"
+                style_box(bubble, color=INPUT_DARK if is_user else CARD_DARK, radius=16)
+                lbl = Label(
+                    text=ar(m["text"]),
+                    size_hint_y=None,
+                    halign="right" if any("\u0600" <= c <= "\u06FF" for c in m["text"]) else "left",
+                    valign="top",
+                    color=TEXT_WHITE,
+                    text_size=(Window.width - dp(56), None),
+                )
+                lbl.bind(texture_size=lambda inst, val, b=bubble: self._resize_bubble(inst, val, b))
+                bubble.add_widget(lbl)
+                self.chat_container.add_widget(bubble)
 
-    def on_trigger_build(self, _instance) -> None:
-        self.session = self._collect_session()
-        save_session(self.session)
-        self._set_output("جاري إرسال طلب بناء APK إلى GitHub Actions...")
-        Clock.schedule_once(lambda dt: self._run_github_dispatch(), 0.05)
+            if sess.get("generated_code"):
+                build_now_btn = FlatButton(
+                    text=ar("إنشاء مستودع GitHub وبناء APK الآن"),
+                    size_hint_y=None,
+                    height=dp(44),
+                    bg_color=GREEN_OK,
+                    bold=True,
+                )
+                build_now_btn.bind(on_press=self.trigger_cloud_build)
+                self.chat_container.add_widget(build_now_btn)
 
-    def _run_github_dispatch(self) -> None:
-        try:
-            msg = trigger_github_workflow(
-                token=self.session.get("github_token", ""),
-                repo=self.session.get("repo", DEFAULT_REPO),
-                workflow=self.session.get("workflow", DEFAULT_WORKFLOW),
-                ref="main",
+    @staticmethod
+    def _resize_bubble(lbl, tex_size, bubble):
+        lbl.height = tex_size[1] + dp(8)
+        bubble.height = lbl.height + dp(20)
+
+    def append_message(self, role: str, text: str):
+        app = App.get_running_app()
+        app.current_session["messages"].append({"role": role, "text": text})
+        LocalStorage.save_session(app.current_session)
+        self.refresh_ui()
+
+    def on_send(self, _instance):
+        text = self.prompt_input.text.strip()
+        if not text:
+            return
+        self.prompt_input.text = ""
+        app = App.get_running_app()
+        sess = app.current_session
+        if len(sess["messages"]) == 0:
+            sess["name"] = text[:28]
+            slug = re.sub(r"[^a-zA-Z0-9_-]", "-", text[:20]).strip("-").lower()
+            if slug:
+                sess["repo_name"] = slug
+
+        self.append_message("user", text)
+        mode = sess.get("mode", "chat")
+
+        def worker():
+            try:
+                reply = AIEngine.think_and_generate(app.accounts, sess["messages"], text, mode)
+                code_match = re.search(r"```(?:python)?\n(.*?)```", reply, re.DOTALL)
+                if code_match:
+                    sess["generated_code"] = code_match.group(1).strip()
+                    LocalStorage.save_session(sess)
+                Clock.schedule_once(lambda dt: self.append_message("assistant", reply))
+            except Exception as exc:
+                Clock.schedule_once(lambda dt: self.append_message("assistant", f"خطأ أثناء المعالجة: {exc}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def trigger_cloud_build(self, _instance):
+        app = App.get_running_app()
+        sess = app.current_session
+        code = sess.get("generated_code", "")
+        if not code:
+            self.append_message("assistant", "لا يوجد كود جاهز للبناء بعد. اطلب توليد التطبيق في وضع Tâche أولاً.")
+            return
+
+        self.append_message("assistant", "بدأت عملية إنشاء المستودع على GitHub وتجميع APK...")
+
+        def build_worker():
+            try:
+                GitHubBuilder.push_project_and_build(
+                    app.accounts,
+                    sess,
+                    code,
+                    lambda msg: Clock.schedule_once(lambda dt: self.append_message("assistant", msg)),
+                )
+            except Exception as exc:
+                Clock.schedule_once(lambda dt: self.append_message("assistant", f"تعذر إكمال البناء: {exc}"))
+
+        threading.Thread(target=build_worker, daemon=True).start()
+
+
+class DrawerMenuScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(12))
+
+        header = BoxLayout(size_hint_y=None, height=dp(44))
+        header.add_widget(Label(text="bdz build", font_size="20sp", bold=True, halign="left", text_size=(dp(200), None)))
+        close_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
+        close_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
+        header.add_widget(close_btn)
+        box.add_widget(header)
+
+        # أزرار الوصول السريع العلوية (الحسابات / الإعدادات)
+        quick_row = GridLayout(cols=2, size_hint_y=None, height=dp(48), spacing=dp(10))
+        acc_btn = FlatButton(text=ar("الحسابات"), bg_color=CARD_DARK, bold=True)
+        acc_btn.bind(on_press=lambda _: setattr(self.manager, "current", "accounts"))
+        cfg_btn = FlatButton(text=ar("الإعدادات"), bg_color=CARD_DARK, bold=True)
+        cfg_btn.bind(on_press=lambda _: setattr(self.manager, "current", "accounts"))
+        quick_row.add_widget(acc_btn)
+        quick_row.add_widget(cfg_btn)
+        box.add_widget(quick_row)
+
+        # قائمة الأقسام
+        items = [
+            (ar("الجلسات المحفوظة (تعدد التطبيقات)"), "sessions"),
+            (ar("+ Nouveau notebook / تطبيق جديد"), "new_app"),
+            (ar("العمليات وحالة البناء"), "sessions"),
+            (ar("التطبيقات المبنية (APK)"), "built_apps"),
+        ]
+        for label_text, target in items:
+            btn = FlatButton(text=label_text, size_hint_y=None, height=dp(48), bg_color=INPUT_DARK)
+            btn.bind(on_press=lambda inst, t=target: self.handle_nav(t))
+            box.add_widget(btn)
+
+        box.add_widget(Label())
+
+        bottom_bar = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(10))
+        plan_btn = FlatButton(text="Forfait supérieur", bg_color=ACCENT_BLUE, radius=22, bold=True)
+        chat_btn = FlatButton(text="Discuter", bg_color=ACCENT_BLUE, radius=22, bold=True)
+        chat_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
+        bottom_bar.add_widget(plan_btn)
+        bottom_bar.add_widget(chat_btn)
+        box.add_widget(bottom_bar)
+
+        self.add_widget(box)
+
+    def handle_nav(self, target: str):
+        app = App.get_running_app()
+        if target == "new_app":
+            app.current_session = LocalStorage.create_session()
+            self.manager.current = "workspace"
+        else:
+            self.manager.current = target
+
+
+class SessionsScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+
+        header = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
+        header.add_widget(Label(text=ar("جلسات بناء التطبيقات (محلياً)"), font_size="18sp", bold=True))
+        new_btn = FlatButton(text=ar("+ جديد"), size_hint_x=None, width=dp(84), bg_color=ACCENT_BLUE, bold=True)
+        new_btn.bind(on_press=self.new_session)
+        back_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
+        back_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
+        header.add_widget(new_btn)
+        header.add_widget(back_btn)
+        box.add_widget(header)
+
+        self.scroll = ScrollView()
+        self.list_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10))
+        self.list_box.bind(minimum_height=self.list_box.setter("height"))
+        self.scroll.add_widget(self.list_box)
+        box.add_widget(self.scroll)
+        self.add_widget(box)
+
+    def on_pre_enter(self):
+        self.list_box.clear_widgets()
+        sessions = LocalStorage.list_sessions()
+        for sess in sessions:
+            card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(82), padding=dp(12), spacing=dp(4))
+            style_box(card, color=CARD_DARK, radius=14)
+            top = BoxLayout()
+            top.add_widget(Label(text=ar(sess["name"]), bold=True, halign="right", text_size=(dp(210), None)))
+            open_btn = FlatButton(text=ar("فتح الجلسة"), size_hint_x=None, width=dp(96), bg_color=ACCENT_BLUE)
+            open_btn.bind(on_press=lambda inst, s=sess: self.open_session(s))
+            top.add_widget(open_btn)
+            card.add_widget(top)
+            card.add_widget(
+                Label(
+                    text=ar(f"المستودع: {sess['repo_name']}  |  الحالة: {sess.get('status', 'نشط')}"),
+                    font_size="12sp",
+                    color=TEXT_MUTED,
+                )
             )
-            self._set_output(msg)
-        except Exception as exc:
-            self._set_output(f"خطأ أثناء تشغيل GitHub Workflow:\n{exc}")
+            self.list_box.add_widget(card)
+
+    def open_session(self, sess: dict):
+        App.get_running_app().current_session = sess
+        self.manager.current = "workspace"
+
+    def new_session(self, _instance):
+        App.get_running_app().current_session = LocalStorage.create_session()
+        self.manager.current = "workspace"
+
+
+class BuiltAppsScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+        header = BoxLayout(size_hint_y=None, height=dp(46))
+        header.add_widget(Label(text=ar("التطبيقات المبنية (APK)"), font_size="18sp", bold=True))
+        back_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
+        back_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
+        header.add_widget(back_btn)
+        box.add_widget(header)
+
+        self.list_box = BoxLayout(orientation="vertical", spacing=dp(8))
+        box.add_widget(self.list_box)
+        self.add_widget(box)
+
+    def on_pre_enter(self):
+        self.list_box.clear_widgets()
+        files = [f for f in os.listdir(BUILDS_DIR) if f.endswith(".apk")]
+        if not files:
+            self.list_box.add_widget(Label(text=ar("لا توجد ملفات APK مبنية محلياً بعد."), color=TEXT_MUTED))
+        else:
+            for fn in files:
+                row = BoxLayout(size_hint_y=None, height=dp(54), padding=dp(10))
+                style_box(row, color=CARD_DARK, radius=12)
+                row.add_widget(Label(text=f"{fn}  ({os.path.join(BUILDS_DIR, fn)})", font_size="12sp"))
+                self.list_box.add_widget(row)
+
+
+class AccountsScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(12))
+
+        header = BoxLayout(size_hint_y=None, height=dp(44))
+        header.add_widget(Label(text="bdz build", font_size="19sp", bold=True))
+        close_btn = FlatButton(text="X", size_hint_x=None, width=dp(44), bg_color=CARD_DARK)
+        close_btn.bind(on_press=lambda _: setattr(self.manager, "current", "workspace"))
+        header.add_widget(close_btn)
+        box.add_widget(header)
+
+        box.add_widget(Label(text=ar("الحسابات المرتبطة"), font_size="22sp", bold=True, size_hint_y=None, height=dp(34)))
+        box.add_widget(
+            Label(
+                text=ar("إدارة الربط المحلي مع Google AI Studio و GitHub"),
+                font_size="13sp",
+                color=TEXT_MUTED,
+                size_hint_y=None,
+                height=dp(24),
+            )
+        )
+
+        # بطاقة حساب Google
+        g_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(155), padding=dp(12), spacing=dp(6))
+        style_box(g_card, color=CARD_DARK, radius=16)
+        self.g_status = Label(text=ar("• حساب Google (AI Studio)"), bold=True, color=GREEN_OK, size_hint_y=None, height=dp(26))
+        self.g_email = TextInput(hint_text="user@gmail.com", multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        self.g_key = TextInput(hint_text="Google AI Studio API Key", password=True, multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        g_card.add_widget(self.g_status)
+        g_card.add_widget(self.g_email)
+        g_card.add_widget(self.g_key)
+        box.add_widget(g_card)
+
+        # بطاقة حساب GitHub
+        gh_card = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(155), padding=dp(12), spacing=dp(6))
+        style_box(gh_card, color=CARD_DARK, radius=16)
+        self.gh_status = Label(text=ar("• حساب GitHub (إنشاء المستودعات والبناء)"), bold=True, color=GREEN_OK, size_hint_y=None, height=dp(26))
+        self.gh_user = TextInput(hint_text="GitHub @username", multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        self.gh_token = TextInput(hint_text="GitHub Personal Access Token (repo, workflow)", password=True, multiline=False, background_color=INPUT_DARK, foreground_color=TEXT_WHITE)
+        gh_card.add_widget(self.gh_status)
+        gh_card.add_widget(self.gh_user)
+        gh_card.add_widget(self.gh_token)
+        box.add_widget(gh_card)
+
+        save_btn = FlatButton(text=ar("حفظ وتأكيد الربط محلياً"), size_hint_y=None, height=dp(48), bg_color=ACCENT_BLUE, bold=True)
+        save_btn.bind(on_press=self.save_all)
+        box.add_widget(save_btn)
+
+        self.note_lbl = Label(
+            text=ar("جميع المفاتيح والجلسات محفوظة محلياً على هاتفك فقط."),
+            font_size="12sp",
+            color=TEXT_MUTED,
+            size_hint_y=None,
+            height=dp(28),
+        )
+        box.add_widget(self.note_lbl)
+        box.add_widget(Label())
+        self.add_widget(box)
+
+    def on_pre_enter(self):
+        acc = App.get_running_app().accounts
+        self.g_email.text = acc.get("google_email", "")
+        self.g_key.text = acc.get("gemini_api_key", "")
+        self.gh_user.text = acc.get("github_username", "")
+        self.gh_token.text = acc.get("github_token", "")
+
+    def save_all(self, _instance):
+        app = App.get_running_app()
+        app.accounts["google_email"] = self.g_email.text.strip()
+        app.accounts["gemini_api_key"] = self.g_key.text.strip()
+        app.accounts["github_username"] = self.gh_user.text.strip().lstrip("@")
+        app.accounts["github_token"] = self.gh_token.text.strip()
+        LocalStorage.save_accounts(app.accounts)
+        self.note_lbl.text = ar("تم الربط وحفظ البيانات محلياً على الهاتف بنجاح!")
+        self.note_lbl.color = GREEN_OK
 
 
 class BdzBuildApp(App):
-    title = "Bdz Build App"
+    title = "bdz build"
 
     def build(self):
-        return BdzBuildRoot()
+        self.accounts = LocalStorage.load_accounts()
+        sessions = LocalStorage.list_sessions()
+        self.current_session = sessions[0] if sessions else LocalStorage.create_session("تطبيقي الأول")
+
+        sm = ScreenManager(transition=NoTransition())
+        sm.add_widget(MainWorkspaceScreen(name="workspace"))
+        sm.add_widget(DrawerMenuScreen(name="drawer"))
+        sm.add_widget(SessionsScreen(name="sessions"))
+        sm.add_widget(BuiltAppsScreen(name="built_apps"))
+        sm.add_widget(AccountsScreen(name="accounts"))
+        return sm
 
 
 if __name__ == "__main__":
