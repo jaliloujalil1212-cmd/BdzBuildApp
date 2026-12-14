@@ -58,6 +58,22 @@ SYSTEM_PROMPT = (
 )
 
 
+
+def find_arabic_font() -> str:
+    candidates = [
+        "/system/fonts/NotoNaskhArabic-Regular.ttf",
+        "/system/fonts/NotoSansArabic-Regular.ttf",
+        "/system/fonts/DroidSansArabic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return ""
+
+AR_FONT = find_arabic_font()
+
 def ar(text: str) -> str:
     if not text:
         return ""
@@ -68,7 +84,8 @@ def ar(text: str) -> str:
         out = []
         for line in s.splitlines():
             if any("\u0600" <= ch <= "\u06FF" for ch in line):
-                out.append(get_display(arabic_reshaper.reshape(line)))
+                reshaped = arabic_reshaper.reshape(line)
+                out.append(get_display(reshaped))
             else:
                 out.append(line)
         return "\n".join(out)
@@ -88,6 +105,8 @@ def style_box(widget, color=CARD_DARK, radius=14):
 
 class FlatButton(Button):
     def __init__(self, bg_color=CARD_DARK, radius=12, **kwargs):
+        if AR_FONT and 'font_name' not in kwargs:
+            kwargs['font_name'] = AR_FONT
         super().__init__(**kwargs)
         self.background_normal = ""
         self.background_down = ""
