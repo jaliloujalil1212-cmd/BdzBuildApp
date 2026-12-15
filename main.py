@@ -43,16 +43,22 @@ TEXT_MUTED = (0.62, 0.65, 0.72, 1)
 Window.clearcolor = BG_OLED
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-APP_DATA_DIR = os.path.join(os.path.expanduser("~"), ".bdz_build_local")
+def get_storage_root() -> str:
+    try:
+        from android.storage import app_storage_path
+        root = os.path.join(app_storage_path(), "bdz_build_data")
+    except Exception:
+        root = os.path.join(os.path.expanduser("~"), ".bdz_build_local")
+    os.makedirs(root, exist_ok=True)
+    return root
+
+APP_DATA_DIR = get_storage_root()
 SESSIONS_DIR = os.path.join(APP_DATA_DIR, "sessions")
 ACCOUNTS_FILE = os.path.join(APP_DATA_DIR, "accounts.json")
 BUILDS_DIR = os.path.join(APP_DATA_DIR, "built_apks")
 
 for _d in (APP_DATA_DIR, SESSIONS_DIR, BUILDS_DIR):
-    try:
-        os.makedirs(_d, exist_ok=True)
-    except Exception:
-        pass
+    os.makedirs(_d, exist_ok=True)
 
 
 def find_arabic_font() -> str:
@@ -253,23 +259,26 @@ class LocalStorage:
 
 
 def resolve_available_gemini_model(api_key: str, preferred: str = "") -> str:
-    url = "https://generativelanguage.googleapis.com/v1beta/models"
-    headers = {"x-goog-api-key": api_key}
-    resp = requests.get(url, headers=headers, timeout=20)
-    resp.raise_for_status()
-    models = resp.json().get("models", [])
-    valid = []
-    for m in models:
-        if "generateContent" in m.get("supportedGenerationMethods", []):
-            name = m.get("name", "").replace("models/", "")
-            if name:
-                valid.append(name)
-    if preferred and preferred in valid:
-        return preferred
-    for cand in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-1.5-flash"):
-        if cand in valid:
-            return cand
-    return valid[0] if valid else (preferred or "gemini-2.0-flash")
+    try:
+        url = "https://generativelanguage.googleapis.com/v1beta/models"
+        resp = requests.get(url, headers={"x-goog-api-key": api_key}, timeout=20)
+        if resp.status_code == 200:
+            models = resp.json().get("models", [])
+            valid = [
+                m.get("name", "").replace("models/", "")
+                for m in models
+                if "generateContent" in m.get("supportedGenerationMethods", [])
+            ]
+            if preferred and preferred in valid:
+                return preferred
+            for cand in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-flash-latest", "gemini-1.5-flash"):
+                if cand in valid:
+                    return cand
+            if valid:
+                return valid[0]
+    except Exception:
+        pass
+    return preferred or "gemini-2.0-flash"
 
 
 class AuthManager:
@@ -278,21 +287,35 @@ class AuthManager:
         key = (api_key or "").strip()
         if not key:
             return False, "أدخل مفتاح Google AI Studio API Key أولاً."
-        chosen_model = resolve_available_gemini_model(key, model)
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:generateContent"
-        headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": "قل جاهز"}]}],
-            "generationConfig": {"maxOutputTokens": 15},
-        }
-        resp = requests.post(url, headers=headers, json=payload, timeout=25)
-        if resp.status_code == 200:
-            app = App.get_running_app()
-            if app and hasattr(app, "accounts"):
-                app.accounts["gemini_model"] = chosen_model
-                LocalStorage.save_accounts(app.accounts)
-            return True, f"تم تسجيل الدخول والربط مع Google AI Studio ({chosen_model}) بنجاح."
-        return False, f"فشل التحقق من Google AI Studio ({resp.status_code})."
+
+        candidates = [resolve_available_gemini_model(key, model), "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
+        seen = set()
+        last_err = ""
+
+        for m in candidates:
+            if not m or m in seen:
+                continue
+            seen.add(m)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+            headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+            payload = {
+                "contents": [{"role": "user", "parts": [{"text": "Hi"}]}],
+                "generationConfig": {"maxOutputTokens": 10},
+            }
+            resp = requests.post(url, headers=headers, json=payload, timeout=25)
+            if resp.status_code == 200:
+                app = App.get_running_app()
+                if app and hasattr(app, "accounts"):
+                    app.accounts["gemini_model"] = m
+                    LocalStorage.save_accounts(app.accounts)
+                return True, f"تم تسجيل الدخول والربط مع Google AI Studio ({m}) بنجاح."
+            try:
+                err_msg = resp.json().get("error", {}).get("message", "")[:70]
+            except Exception:
+                err_msg = ""
+            last_err = f"{resp.status_code} ({m}): {err_msg}"
+
+        return False, f"فشل التحقق: {last_err}"
 
     @staticmethod
     def verify_github_login(token: str) -> tuple:
