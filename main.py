@@ -258,27 +258,32 @@ class LocalStorage:
         return sess
 
 
-def resolve_available_gemini_model(api_key: str, preferred: str = "") -> str:
+def resolve_available_gemini_model(api_key: str, preferred: str = "") -> list:
+    found = []
     try:
         url = "https://generativelanguage.googleapis.com/v1beta/models"
         resp = requests.get(url, headers={"x-goog-api-key": api_key}, timeout=20)
         if resp.status_code == 200:
             models = resp.json().get("models", [])
-            valid = [
-                m.get("name", "").replace("models/", "")
-                for m in models
-                if "generateContent" in m.get("supportedGenerationMethods", [])
-            ]
-            if preferred and preferred in valid:
-                return preferred
-            for cand in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-flash-latest", "gemini-1.5-flash"):
-                if cand in valid:
-                    return cand
-            if valid:
-                return valid[0]
+            for m in models:
+                if "generateContent" in m.get("supportedGenerationMethods", []):
+                    name = m.get("name", "").replace("models/", "")
+                    if name and name not in found:
+                        found.append(name)
     except Exception:
         pass
-    return preferred or "gemini-2.0-flash"
+
+    ordered = []
+    for cand in ([preferred] if preferred else []) + [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-flash-latest",
+        "gemini-1.5-flash",
+    ] + found:
+        if cand and cand not in ordered:
+            ordered.append(cand)
+    return ordered
 
 
 class AuthManager:
@@ -288,32 +293,33 @@ class AuthManager:
         if not key:
             return False, "أدخل مفتاح Google AI Studio API Key أولاً."
 
-        candidates = [resolve_available_gemini_model(key, model), "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
-        seen = set()
+        candidates = resolve_available_gemini_model(key, model)
         last_err = ""
 
-        for m in candidates:
-            if not m or m in seen:
-                continue
-            seen.add(m)
+        for m in candidates[:5]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
             headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
             payload = {
                 "contents": [{"role": "user", "parts": [{"text": "Hi"}]}],
                 "generationConfig": {"maxOutputTokens": 10},
             }
-            resp = requests.post(url, headers=headers, json=payload, timeout=25)
-            if resp.status_code == 200:
-                app = App.get_running_app()
-                if app and hasattr(app, "accounts"):
-                    app.accounts["gemini_model"] = m
-                    LocalStorage.save_accounts(app.accounts)
-                return True, f"تم تسجيل الدخول والربط مع Google AI Studio ({m}) بنجاح."
-            try:
-                err_msg = resp.json().get("error", {}).get("message", "")[:70]
-            except Exception:
-                err_msg = ""
-            last_err = f"{resp.status_code} ({m}): {err_msg}"
+            for attempt in range(2):
+                resp = requests.post(url, headers=headers, json=payload, timeout=25)
+                if resp.status_code == 200:
+                    app = App.get_running_app()
+                    if app and hasattr(app, "accounts"):
+                        app.accounts["gemini_model"] = m
+                        LocalStorage.save_accounts(app.accounts)
+                    return True, f"تم تسجيل الدخول والربط مع Google AI Studio ({m}) بنجاح."
+                try:
+                    err_msg = resp.json().get("error", {}).get("message", "")[:90]
+                except Exception:
+                    err_msg = ""
+                last_err = f"{resp.status_code} ({m}): {err_msg}"
+                if resp.status_code in (429, 503) or "high demand" in err_msg.lower():
+                    time.sleep(1.5)
+                    continue
+                break
 
         return False, f"فشل التحقق: {last_err}"
 
