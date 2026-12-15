@@ -252,21 +252,46 @@ class LocalStorage:
         return sess
 
 
+def resolve_available_gemini_model(api_key: str, preferred: str = "") -> str:
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
+    headers = {"x-goog-api-key": api_key}
+    resp = requests.get(url, headers=headers, timeout=20)
+    resp.raise_for_status()
+    models = resp.json().get("models", [])
+    valid = []
+    for m in models:
+        if "generateContent" in m.get("supportedGenerationMethods", []):
+            name = m.get("name", "").replace("models/", "")
+            if name:
+                valid.append(name)
+    if preferred and preferred in valid:
+        return preferred
+    for cand in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-1.5-flash"):
+        if cand in valid:
+            return cand
+    return valid[0] if valid else (preferred or "gemini-2.0-flash")
+
+
 class AuthManager:
     @staticmethod
-    def verify_google_ai_studio(api_key: str, model: str = "gemini-2.5-flash") -> tuple:
+    def verify_google_ai_studio(api_key: str, model: str = "gemini-2.0-flash") -> tuple:
         key = (api_key or "").strip()
         if not key:
             return False, "أدخل مفتاح Google AI Studio API Key أولاً."
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        chosen_model = resolve_available_gemini_model(key, model)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}:generateContent"
         headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
         payload = {
-            "contents": [{"role": "user", "parts": [{"text": "قل جاهز لبناء التطبيقات بكلمة واحدة"}]}],
-            "generationConfig": {"maxOutputTokens": 20},
+            "contents": [{"role": "user", "parts": [{"text": "قل جاهز"}]}],
+            "generationConfig": {"maxOutputTokens": 15},
         }
         resp = requests.post(url, headers=headers, json=payload, timeout=25)
         if resp.status_code == 200:
-            return True, "تم تسجيل الدخول والربط مع Google AI Studio بنجاح."
+            app = App.get_running_app()
+            if app and hasattr(app, "accounts"):
+                app.accounts["gemini_model"] = chosen_model
+                LocalStorage.save_accounts(app.accounts)
+            return True, f"تم تسجيل الدخول والربط مع Google AI Studio ({chosen_model}) بنجاح."
         return False, f"فشل التحقق من Google AI Studio ({resp.status_code})."
 
     @staticmethod
