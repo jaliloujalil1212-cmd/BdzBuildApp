@@ -2,7 +2,7 @@ name: Build Android 17 App
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, gradle-app ]
   workflow_dispatch:
 
 jobs:
